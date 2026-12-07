@@ -1,8 +1,5 @@
 @echo off
-cd /d E:\PEARL
-set /p msg=Commit message: 
-if "%msg%"=="" set msg=Update
-git add .
-git commit -m "%msg%"
+cd /d D:\PEARL
+git add -A
+git commit -m "Update %date% %time%"
 git push
-pause
