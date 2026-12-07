@@ -13,13 +13,13 @@ reliability evaluation.
 
 ## 👤 Author
 
-**Anirudh Katoch**
-PhD Candidate
-ESR - Energy Systems Resilience, Reliability and Risk
-Munich Institute of Integrated Materials, Energy and Process Engineering (MEP)
-Technical University of Munich
-Lichtenbergstr. 4a, 85748 Garching
-Supervisor: **Prof. Dr. Thomas Hamacher**
+**Anirudh Katoch**<br>
+PhD Candidate<br>
+ESR - Energy Systems Resilience, Reliability and Risk<br>
+Munich Institute of Integrated Materials, Energy and Process Engineering (MEP)<br>
+Technical University of Munich<br>
+Lichtenbergstr. 4a, 85748 Garching<br>
+Supervisor: **Prof. Dr. Thomas Hamacher**<br>
 📧 [anirudh.katoch@tum.de](mailto:anirudh.katoch@tum.de)
 ---
 
@@ -36,7 +36,7 @@ Supervisor: **Prof. Dr. Thomas Hamacher**
 
 If you use PEARL in your research, please cite the paper(s) describing the module(s) you used.
 
-**IGBT–diode module**
+**IGBT–diode module**<br>
 Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime Estimation of IGBT–Diode Power Modules: A Module in PEARL.* 2026 10th International Conference on Power Energy Systems and Applications (ICoPESA), pp. 1–6. https://doi.org/10.1109/ICoPESA70850.2026.11754905
 
 **DC-link capacitor module**  
