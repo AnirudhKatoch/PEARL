@@ -3,311 +3,212 @@ import numpy as np
 
 def LCL_filter_design_function(Vg_ll_RMS,
                                S_rated,
-                               I_rated,
                                fsw,
-                               omega_sw,
                                fo,
                                Udc_rated,
-                               M_rated,
-                               inverter_phases,
-                               modulation_scheme,
-                               print_values,
-                               current_ripple_limit,
-                               delta,
-                               num_C_values):
-
+                               inverter_phases=3,
+                               current_ripple_limit=0.30,
+                               ripple_base="rms",
+                               delta=0.20,
+                               num_C_values=500,
+                               C_selection="target",
+                               C_target_fraction=0.5,
+                               L_grid=0.0,
+                               print_values=True):
     """
-
     Source: Han, Y., Yang, M., Li, H., Yang, P., Xu, L., Coelho, E.A.A. and Guerrero, J.M. (2019)
     'Modeling and stability analysis of LCL-type grid-connected inverters: a comprehensive overview',
-    IEEE Access, 7, pp. 114975–115001. doi: 10.1109/ACCESS.2019.2935806.
+    IEEE Access, 7, pp. 114975-115001. doi: 10.1109/ACCESS.2019.2935806.
 
-    Design the passive components of an LCL filter for a grid-connected inverter.
+    Design the passive components of an LCL filter for a grid-connected PWM inverter,
+    optionally counting a series inductance downstream of the filter (L_grid, e.g. the
+    transformer leakage referred to the inverter side) as part of the grid-side inductance.
 
-    This function follows the common LCL-filter design procedure used for
-    grid-connected PWM inverters. The design is based on the rated inverter
-    power, grid voltage, switching frequency, current ripple limit, harmonic
-    attenuation ratio, total inductance constraint, and resonance-frequency
-    constraint.
-
-    The function calculates:
-    1. Maximum allowable filter capacitance C_max.
-    2. Maximum allowable total inductance L_T_max.
-    3. Minimum inverter-side inductance L1_min based on switching-current ripple.
-    4. Candidate capacitor values C.
-    5. Candidate grid-side inductance values L2 from the harmonic attenuation ratio.
-    6. Candidate resonance frequencies fr.
-    7. A valid LCL design satisfying:
-       - L1 + L2 <= L_T_max
-       - 10*fo < fr < 0.5*fsw
-       - L2 > 0
-       - C > 0
-    8. The capacitor-series passive damping resistor R3 using the PD-3 method.
+    Grid-side inductance
+    --------------------
+    The attenuation target |i_g/i_1| at f_sw = 1/|1 - w_sw^2 L2tot C| <= delta requires
+    L2tot >= (1 + 1/delta) / (w_sw^2 C). The physical inductor is whatever L_grid does not
+    already provide:  L2 = max(L2tot_required - L_grid, 0).
+    If L_grid alone exceeds the requirement, L2 = 0 (no separate inductor) and the
+    attenuation is better than delta. Resonance and damping use the actual total
+    grid-side inductance L2 + L_grid.
 
     Parameters
     ----------
     Vg_ll_RMS : float
-        RMS value of the fundamental line-to-line grid voltage [V].
+        RMS line-to-line grid voltage at the filter terminals [V].
+        For inverter_phases = 1, give the RMS phase voltage.
     S_rated : float
-        Rated apparent power of the inverter [VA].
-    I_rated : float
-        Rated current of the inverter [A].
+        Rated apparent power [VA].
     fsw : float
-        Inverter switching frequency [Hz].
-    omega_sw : float
-        Switching angular frequency [rad/s]
+        Switching frequency [Hz].
     fo : float
         Fundamental grid frequency [Hz].
     Udc_rated : float
-        Rated DC-link voltage of the inverter [V].
-    M_rated : float
-        Rated modulation index [-].
+        Rated DC-link voltage [V].
     inverter_phases : int
-        Number of inverter phases.
-    modulation_scheme : str
-        PWM modulation scheme. Supported values: (a) "spwm" : sinusoidal pulse-width modulation, (b) "svm"  : space-vector modulation for the L1 sizing equation only
-    current_ripple_limit : float, optional
-        Maximum allowed inverter-side switching current ripple as a fraction of rated current [-]. Typical values are 0.20 to 0.30. Default is 0.30, meaning 30% of rated current.
-    delta : float, optional
-        Harmonic attenuation ratio [-]. A typical initial value is 0.20. Smaller values give stronger attenuation but usually require a larger grid-side inductor L2. Default is 0.20.
-    num_C_values : int, optional
-        Number of capacitor candidate values tested between a small value and C_max. Increasing this value improves the
-        chance of finding a valid design but increases computation slightly. Default is 100.
+        1 (bipolar sine PWM) or 3 (sine PWM).
+    current_ripple_limit : float
+        Allowed inverter-side ripple as a fraction of the rated current [-]. Typical 0.2-0.3.
+    ripple_base : str
+        "rms" or "peak": reference current for current_ripple_limit. Check which one
+        Han et al. use and set accordingly.
+    delta : float
+        Maximum attenuation ratio |i_g(f_sw)| / |i_1(f_sw)| [-]. Typical 0.2.
+    num_C_values : int
+        Number of capacitor candidates between C_max/num_C_values and C_max.
+    C_selection : str
+        "target": valid C closest to C_target_fraction * C_max (previous behaviour).
+        "min"   : smallest valid C (least reactive power and capacitor cost; the usual
+                  choice when the transformer already provides the grid-side inductance).
+    C_target_fraction : float
+        Used with C_selection = "target".
+    L_grid : float
+        Series inductance between the filter and the ideal grid, referred to the
+        inverter side [H]. 0 if not counted.
+    print_values : bool
+        Print the selected design.
 
     Returns
     -------
-    L1 : float
-        Selected inverter-side filter inductance [H].
-    L2 : float
-        Selected grid-side filter inductance [H].
-    C : float
-        Selected filter capacitance [F].
-    R3 : float
-        Selected passive damping resistor for the PD-3 method [Ohm]. This resistor is placed in series with the filter capacitor branch.
+    L1 : float   inverter-side inductance [H]
+    L2 : float   physical grid-side inductance [H] (excluding L_grid; may be 0)
+    C  : float   per-phase (star-equivalent) filter capacitance [F]
+    R3 : float   damping resistor in series with C, PD-3 method [Ohm]
     """
 
-    # Choosing Capacitor
-    C_max = 0.05 * S_rated / (2 * np.pi * fo * (Vg_ll_RMS ** 2))    # [F] Capacitor's max capacitance value
+    # ----------------------------------------#
+    # Derived quantities
+    # ----------------------------------------#
+    omega_o = 2 * np.pi * fo
+    omega_sw = 2 * np.pi * fsw
 
-    # Choosing total inductance which is L1 + L2
-    L_T_max = 0.10 * (Vg_ll_RMS ** 2) / (2 * np.pi * fo * S_rated)  # [H] Total inductance value of the two inductors
-
-    # Now for choosing L1
-    if inverter_phases == 1:
-        if modulation_scheme == "spwm":
-            r = 2 # Single-phase bipolar SPWM,  Use r = 2 for bipolar SPWM
-            L1_min = Udc_rated / (current_ripple_limit * I_rated * r * fsw)
-        else:
-            raise ValueError("For single-phase inverter, only SPWM is currently supported.")
-    elif inverter_phases == 3:
-        if modulation_scheme == "spwm" or modulation_scheme == "svm":
-            L1_min = ((np.sqrt(3) / 12) * (Udc_rated / (current_ripple_limit * I_rated * fsw)) * M_rated)
-        else:
-            raise ValueError("modulation_scheme must be 'spwm' or 'svm'.")
+    if inverter_phases == 3:
+        I_rated_rms = S_rated / (np.sqrt(3) * Vg_ll_RMS)
+        # Modulation index referred to Udc/2: peak phase voltage = M * Udc / 2
+        M_rated = 2 * np.sqrt(2) * Vg_ll_RMS / (np.sqrt(3) * Udc_rated)
+    elif inverter_phases == 1:
+        I_rated_rms = S_rated / Vg_ll_RMS
+        M_rated = np.sqrt(2) * Vg_ll_RMS / Udc_rated
     else:
         raise ValueError("inverter_phases must be 1 or 3.")
 
+    if M_rated > 1.0:
+        raise ValueError(f"Udc_rated too low: required modulation index {M_rated:.3f} "
+                         f"exceeds the linear sine-PWM limit of 1.0.")
+
+    if ripple_base == "rms":
+        I_ripple_base = I_rated_rms
+    elif ripple_base == "peak":
+        I_ripple_base = np.sqrt(2) * I_rated_rms
+    else:
+        raise ValueError("ripple_base must be 'rms' or 'peak'.")
+
+    if C_selection not in ("target", "min"):
+        raise ValueError("C_selection must be 'target' or 'min'.")
+
     # ----------------------------------------#
-    # Now choosing L2
+    # Limits
     # ----------------------------------------#
+    # Capacitance: reactive power at rated voltage below 5 % of rated power
+    C_max = 0.05 * S_rated / (omega_o * Vg_ll_RMS ** 2)
 
-    # Number of capacitor divisions
-    C_candidates = C_max * (np.arange(1, num_C_values + 1) / num_C_values)
+    # Total filter inductance: fundamental voltage drop below 10 %
+    L_T_max = 0.10 * Vg_ll_RMS ** 2 / (omega_o * S_rated)
 
+    # ----------------------------------------#
+    # Inverter-side inductance from the ripple limit
+    # ----------------------------------------#
+    if inverter_phases == 1:
+        r = 2  # bipolar sine PWM
+        L1 = Udc_rated / (current_ripple_limit * I_ripple_base * r * fsw)
+    else:
+        L1 = (np.sqrt(3) / 12) * Udc_rated * M_rated / (current_ripple_limit * I_ripple_base * fsw)
 
-    # Possible L2 values
-    aL_candidates = np.abs(((1 / delta) - 1)/(1 - L1_min * C_candidates * omega_sw**2))
+    # ----------------------------------------#
+    # Candidates for C and the grid-side inductance
+    # ----------------------------------------#
+    C_candidates = C_max * np.arange(1, num_C_values + 1) / num_C_values
 
-    L2_candidates = aL_candidates * L1_min
-    L_total_candidates = L1_min + L2_candidates
+    L2_total_required = (1 + 1 / delta) / (omega_sw ** 2 * C_candidates)
+    L2_candidates = np.maximum(L2_total_required - L_grid, 0.0)   # physical inductor, >= 0
+    L2_total_candidates = L2_candidates + L_grid                   # actual grid-side inductance
 
-
-    # Possible Resonance frequency values
-    fr_candidates = np.sqrt((L1_min + L2_candidates) /(L1_min * L2_candidates * C_candidates)) / (2 * np.pi)
+    fr_candidates = np.sqrt((L1 + L2_total_candidates) /
+                            (L1 * L2_total_candidates * C_candidates)) / (2 * np.pi)
     fr_min = 10 * fo
     fr_max = 0.5 * fsw
 
-    # ----------------------------------------#
-    # Candidate validity checks
-    # ----------------------------------------#
+    ok_Ltot = (L1 + L2_candidates) <= L_T_max            # physical filter inductors only
+    ok_fr = (fr_candidates > fr_min) & (fr_candidates < fr_max)
+    valid = ok_Ltot & ok_fr
 
-    valid_L_total = np.where(
-        (aL_candidates > 0) &
-        (L2_candidates > 0) &
-        (L_total_candidates <= L_T_max))[0]
-
-    valid_indices = np.where(
-        (aL_candidates > 0) &
-        (L2_candidates > 0) &
-        (L_total_candidates <= L_T_max) &
-        (fr_candidates > fr_min) &
-        (fr_candidates < fr_max))[0]
-
-    # ----------------------------------------#
-    # Check validity of LCL design candidates
-    # ----------------------------------------#
-
-    if len(valid_indices) > 0:
-        pass
-
-    else:
-        # ----------------------------------------#
-        # Check total inductance constraint
-        # ----------------------------------------#
-
-        #if len(valid_L_total) == 0:
-        #    raise ValueError(
-        #        "\nNo valid LCL design candidate satisfies all constraints.\n"
-        #        "\nProblem: No candidate satisfies the total inductance constraint.\n"
-        #        "Condition failed: L1 + L2 <= L_T_max\n"
-        #        f"Minimum L_total candidate = {np.min(L_total_candidates):.6e} H\n"
-        #        f"Allowed L_T_max           = {L_T_max:.6e} H\n"
-        #        "\nPossible fixes:\n"
-        #        "- Increase Vg_ll_RMS if the rated output power remains the same.\n"
-        #        "- Reduce S_rated if the grid voltage remains the same.\n"
-        #        "- Increase delta, because larger delta reduces L2.\n"
-        #        "- Reduce L1_min by allowing more current ripple, but this increases inverter-side current ripple.")
-
-        # ----------------------------------------#
-        # Check resonance only among candidates that satisfy total inductance
-        # ----------------------------------------#
-
-        fr_candidates_valid_L = fr_candidates[valid_L_total]
-
-        valid_fr_given_L_total = np.where(
-            (fr_candidates_valid_L > fr_min) &
-            (fr_candidates_valid_L < fr_max))[0]
-
-        if len(valid_fr_given_L_total) == 0:
-
-            if np.all(fr_candidates_valid_L > fr_max):
-                raise ValueError(
-                    "\nNo valid LCL design candidate satisfies all constraints.\n"
-                    "\nProblem: Candidates satisfy L_total, but none satisfy the resonance-frequency constraint.\n"
-                    "Condition failed: 10*fo < fr < 0.5*fsw\n"
-                    f"Allowed fr range = {fr_min:.2f} Hz to {fr_max:.2f} Hz\n"
-                    f"Minimum feasible fr = {np.min(fr_candidates_valid_L):.2f} Hz\n"
-                    f"Maximum feasible fr = {np.max(fr_candidates_valid_L):.2f} Hz\n"
-                    "\nAll feasible resonance frequencies are above the maximum allowed value.\n"
-                    "This means fr is too close to the switching-frequency region.\n"
-                    "\nRecommended fixes:\n"
-                    "- Reduce delta. This increases L2, which lowers fr.\n"
-                    "- Use a larger C value, but only if L1 + L2 remains <= L_T_max.\n"
-                    "- Allow a larger total inductance limit if acceptable.\n"
-                    "- You will need a larger grid-side inductor L2, but the design can work if L_total remains within the limit.")
-
-            elif np.all(fr_candidates_valid_L < fr_min):
-                raise ValueError(
-                    "\nNo valid LCL design candidate satisfies all constraints.\n"
-                    "\nProblem: Candidates satisfy L_total, but none satisfy the resonance-frequency constraint.\n"
-                    "Condition failed: 10*fo < fr < 0.5*fsw\n"
-                    f"Allowed fr range = {fr_min:.2f} Hz to {fr_max:.2f} Hz\n"
-                    f"Minimum feasible fr = {np.min(fr_candidates_valid_L):.2f} Hz\n"
-                    f"Maximum feasible fr = {np.max(fr_candidates_valid_L):.2f} Hz\n"
-                    "\nAll feasible resonance frequencies are below the minimum allowed value.\n"
-                    "This means fr is too close to the fundamental-frequency/control-bandwidth region.\n"
-                    "\nRecommended fixes:\n"
-                    "- Increase delta. This reduces L2, which increases fr.\n"
-                    "- Use a smaller C value.\n"
-                    "- Reduce the allowed total inductance.\n"
-                    "- Check that C is not too close to C_max.")
-
-            else:
-                raise ValueError(
-                    "\nNo valid LCL design candidate satisfies all constraints.\n"
-                    "\nProblem: Some feasible resonance frequencies are below the allowed band and some are above it,\n"
-                    "but none fall inside the allowed resonance-frequency range.\n"
-                    "Condition failed: 10*fo < fr < 0.5*fsw\n"
-                    f"Allowed fr range = {fr_min:.2f} Hz to {fr_max:.2f} Hz\n"
-                    f"Minimum feasible fr = {np.min(fr_candidates_valid_L):.2f} Hz\n"
-                    f"Maximum feasible fr = {np.max(fr_candidates_valid_L):.2f} Hz\n"
-                    "\nRecommended fixes:\n"
-                    "- Increase num_C_values.\n"
-                    "- Search over delta as well as C.\n"
-                    "- Avoid using np.abs() on aL; instead require aL > 0.")
-
+    if not np.any(valid):
+        msg = ["No LCL design satisfies all constraints.",
+               f"L1 = {L1 * 1e6:.2f} uH, L_grid = {L_grid * 1e6:.2f} uH, "
+               f"C range = {C_candidates[0] * 1e6:.2f}-{C_max * 1e6:.2f} uF",
+               f"Candidates with L1 + L2 <= L_T_max ({L_T_max * 1e6:.1f} uH) : {np.sum(ok_Ltot)}",
+               f"... and {fr_min:.0f} Hz < fr < {fr_max:.0f} Hz            : 0"]
+        if np.any(ok_Ltot):
+            msg.append(f"fr of those candidates: {fr_candidates[ok_Ltot].min():.0f}"
+                       f"-{fr_candidates[ok_Ltot].max():.0f} Hz")
+            if np.all(fr_candidates[ok_Ltot] >= fr_max):
+                msg.append("All resonances too high: reduce delta (larger L2) or allow larger C.")
+            elif np.all(fr_candidates[ok_Ltot] <= fr_min):
+                msg.append("All resonances too low: increase delta (smaller L2) or use smaller C.")
         else:
-            # This case should normally not happen if valid_indices was empty,
-            # but keep it as a safety check.
-            raise ValueError(
-                "\nUnexpected design-selection issue.\n"
-                "Some candidates satisfy both L_total and fr constraints locally,\n"
-                "but valid_indices is still empty.\n"
-                "Check whether additional constraints such as aL > 0 or L2 > 0 are being applied inconsistently.")
+            msg.append("Total inductance too large: increase delta, allow more ripple "
+                       "(smaller L1) or relax L_T_max.")
+        raise ValueError("\n".join(msg))
 
     # ----------------------------------------#
-    # Select final C and L2 from valid candidates
+    # Select C
     # ----------------------------------------#
+    idx_valid = np.flatnonzero(valid)
+    if C_selection == "min":
+        best = idx_valid[0]                                   # candidates sorted ascending
+    else:
+        C_target = C_target_fraction * C_max
+        best = idx_valid[np.argmin(np.abs(C_candidates[idx_valid] - C_target))]
 
-    C_target = C_max / 2  # Desired capacitor target: closest valid value to C_max/2
-
-    if len(valid_indices) == 0:
-        raise ValueError("No valid LCL design candidate available for selecting C and L2.")
-
-    # Extract only valid candidates
-    valid_C_values = C_candidates[valid_indices]
-
-    # Find valid C closest to C_target
-    best_local_index = np.argmin(np.abs(valid_C_values - C_target))
-
-    # Convert local valid-array index back to original candidate-array index
-    best_global_index = valid_indices[best_local_index]
-
-    # Select final values
-    C = C_candidates[best_global_index]
-    L1 = L1_min
-    L2 = L2_candidates[best_global_index]
-    L_total = L_total_candidates[best_global_index]
-    fr = fr_candidates[best_global_index]
-    aL = aL_candidates[best_global_index]
-
+    C = C_candidates[best]
+    L2 = L2_candidates[best]
+    L2_total = L2_total_candidates[best]
+    fr = fr_candidates[best]
 
     # ----------------------------------------#
-    # Final safety checks
+    # Passive damping resistor (PD-3, series with C)
+    # Verify this expression against the PD-3 entry in Han et al.
     # ----------------------------------------#
-
-    if L2 <= 0:
-        raise ValueError("Invalid L2 selected. L2 must be positive.")
-
-    if (L1 + L2) > L_T_max:
-        raise ValueError(
-            "Selected LCL design is invalid: L1 + L2 exceeds L_T_max.\n"
-            f"L1 + L2 = {L1 + L2:.6e} H\n"
-            f"L_T_max = {L_T_max:.6e} H")
-
-    if not (fr_min < fr < fr_max):
-        raise ValueError(
-            "Selected LCL design is invalid: resonance frequency is outside the allowed range.\n"
-            f"fr = {fr:.2f} Hz\n"
-            f"Allowed range = {fr_min:.2f} Hz to {fr_max:.2f} Hz")
-
-    # Damping resistor in series with the filter capacitor branch
-
     omega_r = 2 * np.pi * fr
-
-    R3_min = ((1 / (6 * np.pi)) * (L2 * fsw / (L1 * fr)) * (1 / (C * omega_r)))
+    R3_min = (1 / (6 * np.pi)) * (L2_total * fsw / (L1 * fr)) * (1 / (C * omega_r))
     R3_max = 1 / (omega_sw * C)
+    if R3_min >= R3_max:
+        raise ValueError(f"No valid PD-3 damping range: R3_min = {R3_min:.6f} Ohm, "
+                         f"R3_max = {R3_max:.6f} Ohm.")
     R3 = np.sqrt(R3_min * R3_max)
 
-
-    if R3_min >= R3_max:
-        raise ValueError(
-            "No valid PD-3 damping resistor range.\n"
-            f"R3_min = {R3_min:.6f} ohm\n"
-            f"R3_max = {R3_max:.6f} ohm")
-
-    if print_values == True:
+    if print_values:
+        attenuation = 1 / abs(1 - omega_sw ** 2 * L2_total * C)
         print("Valid LCL design selected:")
-        print(f"C_target = {C_target:.6e} F")
-        print(f"C        = {C:.6e} F")
-        print(f"L1       = {L1:.6e} H")
-        print(f"L2       = {L2:.6e} H")
-        print(f"R3       = {R3:.6f} ohm")
-        print(f"aL       = {aL:.6f}")
-        print(f"L_total  = {L_total:.6e} H")
-        print(f"L_T_max  = {L_T_max:.6e} H")
-        print(f"fr       = {fr:.2f} Hz")
-        print(f"fr range = {fr_min:.2f} Hz to {fr_max:.2f} Hz")
+        print(f"  I_rated (RMS)      = {I_rated_rms:.1f} A")
+        print(f"  M_rated            = {M_rated:.3f}")
+        print(f"  L1                 = {L1 * 1e6:.2f} uH")
+        print(f"  L2 (physical)      = {L2 * 1e6:.2f} uH" + ("   (not needed)" if L2 == 0 else ""))
+        print(f"  L_grid             = {L_grid * 1e6:.2f} uH")
+        print(f"  L2 + L_grid        = {L2_total * 1e6:.2f} uH")
+        print(f"  C (per phase)      = {C * 1e6:.2f} uF   (C_max = {C_max * 1e6:.2f} uF, "
+              f"selection = '{C_selection}')")
+        print(f"  R3                 = {R3 * 1e3:.3f} mOhm   (range {R3_min * 1e3:.3f}-{R3_max * 1e3:.3f} mOhm)")
+        print(f"  L1 + L2            = {(L1 + L2) * 1e6:.2f} uH   (L_T_max = {L_T_max * 1e6:.2f} uH)")
+        print(f"  fr                 = {fr:.0f} Hz   (allowed {fr_min:.0f}-{fr_max:.0f} Hz)")
+        print(f"  Attenuation        = {attenuation:.3f}   (limit {delta:.3f})")
 
     return L1, L2, C, R3
 
+
+L1, L2, C, R3 = LCL_filter_design_function(
+    Vg_ll_RMS=400, S_rated=1e6, fsw=5e3, fo=50, Udc_rated=800,
+    inverter_phases=3, current_ripple_limit=0.3, ripple_base="rms",
+    delta=0.2, num_C_values=500, C_selection="target", C_target_fraction=0.5,
+    L_grid=0.0)

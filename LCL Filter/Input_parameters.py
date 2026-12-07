@@ -1,395 +1,359 @@
-import numpy as np
-from Calculation_functions import Calculation_functions_class
+"""
+Input_parameters.py
 
-Calculation_functions = Calculation_functions_class()
+Every input of the LCL filter lifetime and reliability module of PEARL, in one place.
+The module evaluates a mission profile: the user gives the active power P, the
+reactive power Q and the ambient temperature for every sample, and each sample is
+treated as one operating point. Only quantities that follow directly from other inputs
+(rated current, modulation index, sample counts) are derived here. The models are in
+Calculation_functions.py, the figures in Plotting_function.py, and mother_function.py
+runs the chain and writes the results to
+
+    Results/<time stamp>/Dataframes
+    Results/<time stamp>/Figures
+
+System: 1 MVA, 400 V three-phase inverter with an LCL filter (the drift2trafo design).
+Electrical model: the PLECS simulation of drift2trafo is replaced by equations. For every
+sample, the inverter reference voltage follows from phasor analysis of the filter for the
+requested P and Q, the switched voltage from three-phase sine PWM, and the filter currents
+and voltages from the linear circuit at every harmonic (periodic steady state of that
+sample). The transformer is not modelled: P and Q are defined at the grid-side terminals
+of L2, behind an ideal grid with an optional series impedance (L_GRID, R_GRID).
+The lifetimes of the samples are combined with Miner's rule.
+
+Sign convention (as in the DC-link capacitor module of PEARL):
+    Q > 0 capacitive (Q injected), Q < 0 inductive (Q absorbed).
+Temperatures are in °C, lifetimes in hours unless the name says years.
+
+Sources
+    [Han19]    Y. Han et al., "Modeling and stability analysis of LCL-type grid-connected inverters:
+               a comprehensive overview," IEEE Access, vol. 7, pp. 114975-115001, 2019
+    [Hol03]    D. G. Holmes and T. A. Lipo, Pulse Width Modulation for Power Converters,
+               Wiley-IEEE Press, 2003
+    [B3237X]   TDK Electronics, FilterCap MKD-AC single phase, B3237X series, 2019-12-02
+    [B3236]    TDK Electronics, FilterCap MKP AC single phase, B3236* series, v10, 2026-09-18
+    [IEC61071] IEC 61071:2017, Capacitors for power electronics
+    [WB14]     H. Wang and F. Blaabjerg, IEEE Trans. Ind. Appl., vol. 50, no. 5, pp. 3569-3578, 2014
+    [Zhou19]   D. Zhou et al., IEEE Trans. Power Electron., vol. 34, no. 5, pp. 4665-4677, 2019
+    [Zhou20]   D. Zhou, H. Wang and F. Blaabjerg, IEEE Open J. Power Electron., vol. 1, pp. 139-148, 2020
+    [Gal]      R. Gallay, "Metallized film capacitor lifetime evaluation and failure mode analysis,"
+               CERN-2015-003, doi:10.5170/CERN-2015-003.45
+    [C96]      IEEE Std C57.96-2013, Guide for Loading Dry-Type Distribution and Power Transformers
+    [60076-1]  IEC 60076-1:2011, Power transformers - Part 1: General
+    [60076-6]  IEC 60076-6:2007, Power transformers - Part 6: Reactors
+    [60076-11] IEC 60076-11:2018, Power transformers - Part 11: Dry-type transformers
+    [60085]    IEC 60085:2007, Electrical insulation - Thermal evaluation and designation
+    [Sul]      C. R. Sullivan, IEEE Trans. Power Electron., vol. 14, no. 2, pp. 283-291, 1999
+    [NS]       X. Nan and C. R. Sullivan, IEEE PESC, 2003
+    [iGSE]     K. Venkatachalam, C. R. Sullivan, T. Abdallah and H. Tacca, IEEE COMPEL, 2002
+    [Core]     U.S. DOE NETL, METGLAS 2605-SA1 core datasheet, Rev. 0.1, 2018 (core 4216L1R-B)
+    [Mat]      Metglas Inc., Amorphous Alloys for Transformer Cores, 2011
+    [Wire]     Elektrisola, Enamelled Copper Wire - Manufacturing Programme and Technical Data, 2009
+    [Kaz]      M. K. Kazimierczuk, High-Frequency Magnetic Components, 2nd ed., Wiley-IEEE Press, 2014
+    [Inc]      F. P. Incropera et al., Fundamentals of Heat and Mass Transfer, 7th ed., Wiley, 2011
+    [Liu17]    Y. Liu et al., IEEE Trans. Ind. Electron., vol. 64, no. 10, pp. 8321-8333, 2017
+    [Nov]      M. Novak, A. Sangwongwanich and F. Blaabjerg, IEEE Open J. Power Electron.,
+               vol. 2, pp. 523-534, 2021
+    [Mad]      V. Madonna et al., IEEE Trans. Transp. Electrific., vol. 7, no. 3, pp. 1888-1900, 2021
+    [Min45]    M. A. Miner, "Cumulative damage in fatigue," J. Appl. Mech., vol. 12, pp. A159-A164, 1945
+    [1547]     IEEE Std 1547-2018, Standard for Interconnection and Interoperability of Distributed
+               Energy Resources with Associated Electric Power Systems Interfaces
+"""
+
+import os
+import numpy as np
+
 
 class Input_parameters_class:
 
-    def __init__(self):
+    def __init__(self, P_in, Q_in, T_amb_in, seconds_per_sample=1.0):
+        """
+        P_in               [W]   active power per sample, array
+        Q_in               [var] reactive power per sample, array (> 0 capacitive, < 0 inductive)
+        T_amb_in           [°C]  ambient temperature per sample, array or one value for all samples
+        seconds_per_sample [s]   duration that one sample represents (1 = per-second profile,
+                                 3600 = hourly, 86400 = daily)
+        """
 
-        '''
+        # =====================================================================
+        # 1. Results folder
+        # =====================================================================
+        # Every run writes to RESULTS_DIR/<time stamp>/DATAFRAME_SUBDIR and FIGURE_SUBDIR.
+        self.BASE_DIR         = os.path.dirname(os.path.abspath(__file__))   # folder of this file
+        self.RESULTS_DIR      = os.path.join(self.BASE_DIR, "Results")
+        self.TIMESTAMP_FORMAT = "%d.%m.%Y_%H.%M.%S"                          # e.g. 07.12.2026_15.24.00
+        self.DATAFRAME_SUBDIR = "Dataframes"
+        self.FIGURE_SUBDIR    = "Figures"
+        self.SAVE_DATAFRAMES  = True
+        self.SAVE_FIGURES     = True
 
-        The following electrical inputs are required run the LCL filter lifetime simulation:
+        # =====================================================================
+        # 2. Inverter and grid
+        # =====================================================================
+        self.S_RATED         = 1e6          # [VA]  rated apparent power of the inverter
+        self.VG_LL           = 400.0        # [V]   grid line-to-line voltage (rms) at the filter terminals
+        self.F_GRID          = 50.0         # [Hz]  grid frequency
+        self.VDC             = 800.0        # [V]   dc-link voltage, ideal and constant          [ASSUMED]
+        self.FSW             = 5e3          # [Hz]  switching frequency
+        self.N_PHASES        = 3            # [-]   three-phase, three-wire inverter
+        self.MODULATION      = "spwm"       # [-]   three-phase sine PWM, no zero-sequence injection  [Hol03]
+        self.PWM_SAMPLING    = "center"     # [-]   symmetric regular sampling, one sample per carrier period [Hol03]
+        self.L_GRID          = 0.0          # [H]   series inductance of the grid behind L2 (0 = ideal grid) [ASSUMED]
+        self.R_GRID          = 0.0          # [Ohm] series resistance of the grid behind L2               [ASSUMED]
 
-        Naming convention
-        -----------------
-        I_L1 : current through left inductor
-        V_L1 : voltage across left inductor
-        I_L2 : current through right inductor
-        V_L2 : voltage across right inductor
-        V_C  : capacitor voltage
-        I_C  : capacitor current
+        # Derived
+        self.VG_PH       = self.VG_LL / np.sqrt(3.0)                               # [V] phase voltage (rms), 230.9 V
+        self.I_RATED_RMS = self.S_RATED / (np.sqrt(3.0) * self.VG_LL)              # [A] rated current (rms), 1443.4 A  [60076-6] 9.4.1
+        self.I_RATED_PK  = np.sqrt(2.0) * self.I_RATED_RMS                         # [A] rated peak current, 2041.3 A
+        self.M_RATED     = 2.0 * np.sqrt(2.0) * self.VG_LL / (np.sqrt(3.0) * self.VDC)   # [-] 0.816, peak phase voltage / (Vdc/2) [Hol03]
+        self.MF          = self.FSW / self.F_GRID                                  # [-] frequency modulation ratio, 100
 
-        These values may be provided directly by the user, or they can be computed from a full inverter setup using mission
-        profile data so simply using system level characteristics to calculate component characteristics.
-         Using the inverter setup is often preferred, since these values can be extracted can be extracted directly
-        from realistic operating conditions (Mission profiles of Active and reactive power of the inverter). Obviously one has to make some assumptions
+        # =====================================================================
+        # 3. LCL filter
+        # =====================================================================
+        # 3a. Design inputs of LCL_filter_design_function                          [Han19]
+        self.DESIGN = {
+            "current_ripple_limit": 0.30,    # [-] inverter-side ripple, fraction of the rated current (0.2 ... 0.3) [Han19]
+            "ripple_base":          "rms",   # [-] ripple referred to the rated rms current
+            "delta":                0.20,    # [-] attenuation |i_g / i_1| at f_sw                         [Han19]
+            "num_C_values":         500,     # [-] capacitor candidates between C_max/500 and C_max
+            "C_selection":          "target",# [-] valid C closest to C_target_fraction x C_max
+            "C_target_fraction":    0.5,     # [-]
+            "C_max_fraction":       0.05,    # [-] capacitor reactive power below 5 % of S_rated            [Han19]
+            "L_total_max_fraction": 0.10,    # [-] fundamental drop across L1 + L2 below 10 %               [Han19]
+            "fr_min_factor":        10.0,    # [-] resonance above 10 f_grid                                [Han19]
+            "fr_max_factor":        0.5,     # [-] resonance below 0.5 f_sw                                 [Han19]
+            "L_grid":               0.0,     # [H] grid inductance counted as part of L2 in the design
+        }
+        self.CHECK_DESIGN = True             # compare the chosen values below with the design function
+        self.DESIGN_TOL   = 0.05             # [-] allowed deviation of the chosen values from the design
 
-        '''
+        # 3b. Chosen components (design result: L1 43.55 uH, L2 7.38 uH, C 823.63 uF, R3 8.301 mOhm)
+        self.L1 = 43.55e-6                   # [H]   inverter-side inductor                                [Han19]
+        self.L2 = 7.38e-6                    # [H]   grid-side inductor                                    [Han19]
+        self.R1 = 0.5e-3                     # [Ohm] series resistance of L1 in the electrical model       [ASSUMED]
+        self.R2 = 0.5e-3                     # [Ohm] series resistance of L2 in the electrical model       [ASSUMED]
+        self.R3 = 8.301e-3                   # [Ohm] damping resistor in series with C, PD-3               [Han19]
+        self.C_NOM = 800e-6                  # [F]   per phase: 2 x 400 uF cans in parallel. The design value
+                                             #       823.63 uF lies 2.95 % above, inside the can tolerance  [B3237X] p.15
+        self.CAPACITOR_RATING = 1.0          # [-]   capacitance factor, 1 = nominal, 0.8 = 20 % drift
 
-        # ----------------------------------------#
-        # System Parameters
-        # ----------------------------------------#
-
-        self.Vdc_rated = 2000                             # [V] Rated DC bus voltage, defines maximum available inverter voltage level
-        self.Vo_rated = 1000                              # [V] Rated PWM pulse amplitude, instantaneous switched level (±Vo), must be ≤ allowed by topology
-        self.inverter_phases = 3                          # [-] ["1" or "3"] Number of phases: 1 = single-phase inverter, 3 = three-phase inverter
-        self.M_rated = 1                                  # [-] Modulation index, controls PWM pulse widths and sets fundamental output voltage magnitude (0 ≤ M ≤ 1 in linear region)
-        self.single_phase_inverter_topology = "full"      # ["full" or "half"] Single-phase topology: "half" = ±Vdc/2 output, "full" = ±Vdc output (H-bridge)
-        self.waveform_voltage_definition = "pole_voltage" # ["switched_output" or "pole_voltage"] Voltage meaning: "switched_output" = load voltage, "pole_voltage" = single leg voltage (±Vdc/2) # One phase inverter can have "switched_output" or "pole_voltage", Three phae inverter only has pole_voltage
-        self.modulation_scheme = "spwm"                   # ["spwm" or "svm"] # PWM strategy used to generate switching signals; "spwm" = Sinusoidal PWM , "svm" = Space Vector Modulation; NOTE: current system supports only "spwm" and does NOT support "svm"
-        self.f = 50                                       # [Hz] Fundamental frequency, desired AC output frequency of the inverter (e.g., grid frequency 50 Hz)
-        self.fsw = 10000                                  # [Hz] Switching frequency, frequency at which PWM switches turn ON/OFF (carrier frequency)
-        self.T = 1 / self.f                               # [s] Fundamental period, time for one full AC cycle (e.g., 20 ms for 50 Hz)
-        self.Tsw = 1 / self.fsw                           # [s] Switching period, time for one PWM switching cycle (e.g., 100 µs for 10 kHz)
-        self.omega = 2 * np.pi * self.f                   # [Hz] Angular frequency
-
-        # -------------------------#
-        # Mission profiles
-        # -------------------------#
-
-        self.Profile_size = 365                                               # [s] Total duration of the mission profile; each array entry represents one operating point with 1-second resolution
-        self.Vdc_RMS = np.full(self.Profile_size,self.Vdc_rated)               # [V] Mission profile of DC bus voltage sampled at 1-second intervals
-        self.M = np.full(self.Profile_size, 1)                         # [-] Mission profile of modulation index sampled at 1-second intervals
-        self.Vo = np.full(self.Profile_size, self.Vo_rated)                    # [V] Mission profile of PWM pulse amplitude (instantaneous switched voltage level)
-        self.Vg_RMS = np.full(self.Profile_size, 400)                  # [V] Mission profile of inverter/grid-side RMS AC voltage sampled at 1-second intervals
-        self.S_RMS = np.full(self.Profile_size,1e6)                       # [VA] Mission profile of apparent power sampled at 1-second intervals
-        self.pf = np.full(self.Profile_size,1)                         # [-] Mission profile of power factor; negative = inductive operation, positive = capacitive operation
-        self.P_RMS = self.S_RMS * self.pf                                      # [W] Mission profile of active power computed from apparent power and power factor
-        self.Q_RMS = self.S_RMS * np.sqrt(1 - self.pf ** 2) * np.sign(self.pf) # [Var] Mission profile of reactive power computed from apparent power and power factor sign
-        self.Ig_RMS = self.S_RMS / (self.inverter_phases * self.Vg_RMS)        # Compute the RMS inverter output current required to deliver the specified apparent power to the grid
-
-        # ----------------------------------------#
-        # Thermal related parameters
-        # ----------------------------------------#
-
-        self.T_amb = np.full(self.Profile_size, 273+25) # [K]
-        self.heat_transfer_coefficient = 10             # [W/(m²·K)]
-        # Typical values:
-        # 10  W/(m²·K) — natural convection, still air; 50  W/(m²·K) — moderate forced air cooling
-        # 250 W/(m²·K) — high-velocity forced air; 500 W/(m²·K) — Liquid Cooling Source: Incropera et al., Table 1.1
-
-        # ----------------------------------------#
-        # Time Discretization and simulation Resolution
-        # ----------------------------------------#
-
-        self.resolution_per_cycle = 2000                       # [-] Number of discrete simulation samples used to represent one fundamental AC cycle; higher values improve waveform fidelity but increase computational cost, This value is also very important for calculation actual value of Vs_ref
-        self.dt = self.T / self.resolution_per_cycle            # [s] Simulation time-step size derived from resolution_per_cycle
-        self.samples_per_switching_period = self.Tsw / self.dt  # [-] Number of simulation samples contained within one PWM switching period; determines PWM waveform resolution accuracy
-        self.Minimum_required_samples_per_switching_period = 5  # [-] Minimum acceptable PWM numerical resolution required to accurately capture switching events and carrier intersections
-        self.seconds_per_sample = 24 * 3600                     # [s] Wall-clock duration each mission-profile sample represents(e.g. 1 = per-second profile, 86400 = one sample per day)
-        self.h_max = 500                                        # [-] The harmonic order until which one wants the simulation to be done
-
-        # ----------------------------------------#
-        # LCL filter design parameters
-        # ----------------------------------------#
-
-        self.Vg_ll_RMS = 690                                            # [V] RMS of fundamental line-to-line grid voltage
-        self.S_rated = 1e6                                              # [VA] Rated apparent Inverter  power
-        self.I_rated_RMS = self.S_rated / (np.sqrt(3) * self.Vg_ll_RMS) # [A] Rated Inverter  current
-        self.I_rated_peak = np.sqrt(2) * self.I_rated_RMS               # [A] Peak current
-        self.current_ripple_limit = 0.30                               # [-] Current ripple is usually limited to 20%–30% of rated current.Here 30% is used.
-        self.delta = 0.19                                               # [-] 20% initial harmonic attenuation ratio recommended for LCL filter design
-        self.omega_sw = 2 * np.pi * self.fsw                            # [rad/s] Switching angular frequency
-
-        # ----------------------------------------#
-        # LCL filter inverter side [Inductor properties]
-        # ----------------------------------------#
-
-        self.L1_specs = {
-
-            # References
-            # [A] Core datasheet    → part number 4216L1R-B
-            # [B] Material datasheet → Metglas Inc. 2605SA1
-
-            # Inductance
-            'L1': 115e-6,                   # [H] Inductance
-
-            # ── Core material (Metglas 2605SA1) ──────────────────────────────────
-            'k': 0.00336922369454695*7180,  # [W/m³]  from [A] Table 5 sine row # We might need to use Sawtooth/Trapezoidal 50% duty, if there is too much error
-            'a': 1.30103359460677,          # [-]     Steinmetz α from [A] Table 5 sine row # We might need to use Sawtooth/Trapezoidal 50% duty, if there is too much error
-            'b': 2.13595976775746,          # [-]     Steinmetz β from [A] Table 5 sine row # We might need to use Sawtooth/Trapezoidal 50% duty, if there is too much error
-            'rho_mass': 7180,               # [kg/m³] density. From [B] page 1 physical table
-            'Bsat': 1.56,                   # [T]     saturation. From [B] page 1 electromagnetic table
-            'B_max': 0.7 * 1.56,            # [T]     70% operating limit
-            'mu_r': 3000,                   # [-]     relative permeability at 10 kHz. From [A] Fig 12a at 10kHz # Assumed constant for simplicity
-
-            # ── Core geometry (scaled 4216L1R-B × 1.55) ──────────────────────────
-            'A_core': 180e-3 * 1.90222,    # [m]  Overall width;         outer horizontal dimension;                    from [A] Table 1
-            'B_core': 240e-3 * 1.90222,    # [m]  Overall height;        outer vertical dimension;                      from [A] Table 1
-            'D_core': 30e-3 * 1.90222,     # [m]  Depth (cast width);    dimension going into the page;                 from [A] Table 1
-            'E_core': 50e-3 * 1.90222,     # [m]  Thickness (build);                                                    from [A] Table 1
-            'F_core': 80e-3 * 1.90222,     # [m]  Window width;          inner horizontal opening for winding;          from [A] Table 1
-            'G_core': 140e-3 * 1.90222,    # [m]  Window height;         inner vertical opening for winding;            from [A] Table 1
-            'kf': 0.82,                    # [-]  Stacking factor;                                                      from [A] Table 2
-
-            # ── Winding (Elektrisola Amidester 200 A200 — IEC 60317-8 / NEMA MW 74) ──────
-            # Source: Elektrisola Enamelled Copper Wire — Manufacturing Programme and Technical Data, Page 3 (product table) and Page 4 (dimensional table) https://www.mintex.si/wp-content/uploads/2018/06/CuL-englisch.pdf
-            # Note: Rac ≈ Rdc assumed — conductor type not specified; skin and proximity effects neglected
-
-            'J_max': 4e6,               # [A/m²]  Maximum current density = 4 A/mm²; standard design practice for naturally cooled inductors
-            'd_strand': 0.500e-3,       # [m]     Strand diameter — largest available; Source: Elektrisola datasheet page 4, nominal diameter column
-            'A_strand': 0.196350e-6,    # [m²]    Bare copper area of one strand;     Source: Elektrisola datasheet page 4, section column
-            'rho': 1.709e-8,            # [ohm·m]   Copper resistivity at 20°C;         standard material constant
-
-            # ── Lifetime (Elektrisola Amidester 200 A200) ──────────────────────
-            # Source: Elektrisola Enamelled Copper Wire — Manufacturing Programme and Technical Data, Page 3, product table, thermal values row https://www.mintex.si/wp-content/uploads/2018/06/CuL-englisch.pdf
-            # Model:  Arrhenius thermal aging — IEC 60216 Montanari, G.C., IEEE Electrical Insulation Magazine, Vol. 9, No. 5, 1993.
-
-            'T_insulation_rated': 273 + 210,   # [K]   Temperature index of Amidester 200 — continuous operating temperature at which insulation reaches reference lifetime of 20,000 h
-            'L_insulation_rated': 20000,       # [h]   Reference lifetime at T_ins_rated. Source: Elektrisola datasheet page 3 + IEC 60172 reference point
-            'Ea_insulation': 1.1 * 1.602e-19,  # [J]   Activation energy = 1.1 eV converted to Joules Source: Emery, F.T., "Arrhenius model for insulation aging", IEEE Electrical Insulation Magazine — standard value for Class 200 polyesterimide; NOT from Elektrisola datasheet
-            'kb': 1.381e-23,                   # [J/K] Boltzmann constant — physical constant (SI units, matches Ea in Joules)
-            'V_bd': 2400,                      # [V]   Minimum breakdown voltage — Grade 1, cylinder test, 0.500mm wire. Source: Elektrisola datasheet page 4, minimum breakdown voltage column
-
-            'mu_0' : 4 * np.pi * 1e-7,  # [H/m]  Permeability of free space (physical constant)
-
-            # Inductor series resistance
-            'R1' : 0.05,                # [ohm]
-
-            'L_max_years' : 30          # [Years] Maximum lifetime possible
+        # 3c. Grid current distortion limits at the filter terminals, in % of the rated current
+        #     (checked on I_L2; no background harmonics in the ideal grid)              [1547] 7.3
+        self.IEEE1547 = {
+            "TRD":   0.05,                                   # [-] total rated-current distortion   [1547] Table 26, Eq. (2)
+            "odd":   [(0, 11, 0.040), (11, 17, 0.020), (17, 23, 0.015),
+                      (23, 35, 0.006), (35, 50, 0.003)],     # [-] (h from, h below, limit)         [1547] Table 26
+            "even":  {2: 0.010, 4: 0.020, 6: 0.030},         # [-] h = 2, 4, 6; h >= 8 as odd ranges [1547] Table 27
+            "h_max": 50,                                     # [-] individual limits for h < 50     [1547] Table 26
         }
 
-        # ----------------------------------------#
-        # LCL filter grid side [Inductor properties]
-        # ----------------------------------------#
+        # =====================================================================
+        # 4. Mission profile
+        # =====================================================================
+        # P and Q at the grid-side terminals of L2, one value per sample.
+        self.P = np.atleast_1d(np.asarray(P_in, dtype=float))          # [W]
+        self.Q = np.atleast_1d(np.asarray(Q_in, dtype=float))          # [var] > 0 capacitive, < 0 inductive
+        self.PROFILE_SIZE = self.P.size                                # [-] number of samples
+        self.T_AMB = np.broadcast_to(np.asarray(T_amb_in, dtype=float),
+                                     (self.PROFILE_SIZE,)).copy()      # [°C] cooling air around inductors and
+                                                                       #      capacitors per sample
+        self.SECONDS_PER_SAMPLE = float(seconds_per_sample)            # [s] duration of one sample
+        self.S_OFF = 0.0                     # [VA] samples with S below S_OFF are taken as inverter off (disconnected):
+                                             #      no losses, components at ambient. 0 = every sample in operation [ASSUMED]
 
-        self.L2_specs = {
+        # Derived
+        self.S  = np.hypot(self.P, self.Q)                             # [VA] apparent power per sample
+        with np.errstate(divide="ignore", invalid="ignore"):
+            self.PF = np.where(self.S > 0, np.abs(self.P) / self.S, 1.0)   # [-] power factor magnitude
+        self.PROFILE_HOURS = self.PROFILE_SIZE * self.SECONDS_PER_SAMPLE / 3600.0   # [h] length of the profile
 
-            # References
-            # [A] Core datasheet    → part number 4216L1R-B
-            # [B] Material datasheet → Metglas Inc. 2605SA1
+        # Rated point: rated apparent power at unity power factor and T_AMB_DESIGN (section 6).
+        # The inductors are designed so that their hot spot reaches the rated hot spot here
+        # (section 7e).                                                               [C96] 6.1
+        self.RATED_POINT = {"P": self.S_RATED, "Q": 0.0}
 
-            # Inductance
-            'L2': 6.54e-6,  # [H] Inductance
+        # =====================================================================
+        # 5. Numerical settings of the electrical model
+        # =====================================================================
+        # Every sample is solved as the periodic steady state of its operating point.
+        self.SAMPLES_PER_PERIOD = 40000      # [-]  samples per grid period; 0.5 us step, as in drift2trafo
+        self.MIN_SAMPLES_PER_SWITCHING_PERIOD = 20   # [-] resolution check of the PWM rendering
+        # The PWM fundamental is corrected to the reference voltage, as a current controller would
+        self.FUND_ITER_TOL = 1e-6            # [-]  relative error of the PWM fundamental after correction
+        self.FUND_ITER_MAX = 20              # [-]
+        # Samples with the same rounded operating point are solved once (cache)
+        self.P_ROUND     = 100.0             # [W]   rounding step of P for the cache
+        self.Q_ROUND     = 100.0             # [var] rounding step of Q for the cache
+        self.T_AMB_ROUND = 0.1               # [K]   rounding step of T_AMB for the cache
+        self.H_MAX_COMPONENTS   = 300        # [-]  highest order in the component losses (15 kHz)
+        self.H_MAX_ELECTRICAL   = 2000       # [-]  highest order in the electrical quantities (100 kHz)
 
-            # ── Core material (Metglas 2605SA1) ──────────────────────────────────
-            'k': 0.00336922369454695 * 7180, # [W/m³]  from [A] Table 5 sine row # We might need to use Sawtooth/Trapezoidal 50% duty, if there is too much error
-            'a': 1.30103359460677,           # [-]     Steinmetz α from [A] Table 5 sine row # We might need to use Sawtooth/Trapezoidal 50% duty, if there is too much error
-            'b': 2.13595976775746,           # [-]     Steinmetz β from [A] Table 5 sine row # We might need to use Sawtooth/Trapezoidal 50% duty, if there is too much error
-            'rho_mass': 7180,                # [kg/m³] density. From [B] page 1 physical table
-            'Bsat': 1.56,                    # [T]     saturation. From [B] page 1 electromagnetic table
-            'B_max': 0.7 * 1.56,             # [T]     70% operating limit
-            'mu_r': 3000,                    # [-]     relative permeability at 10 kHz. From [A] Fig 12a at 10kHz # Assumed constant for simplicity
-
-            # ── Core geometry (scaled 4216L1R-B × 1.55) ──────────────────────────
-            'A_core': 180e-3  *  0.705,  # [m]  Overall width;         outer horizontal dimension;                    from [A] Table 1
-            'B_core': 240e-3 *  0.705,   # [m]  Overall height;        outer vertical dimension;                      from [A] Table 1
-            'D_core': 30e-3  *  0.705,   # [m]  Depth (cast width);    dimension going into the page;                 from [A] Table 1
-            'E_core': 50e-3  *  0.705,   # [m]  Thickness (build);                                                    from [A] Table 1
-            'F_core': 80e-3  *  0.705,   # [m]  Window width;          inner horizontal opening for winding;          from [A] Table 1
-            'G_core': 140e-3  *  0.705,  # [m]  Window height;         inner vertical opening for winding;            from [A] Table 1
-            'kf'    : 0.82,             # [-]  Stacking factor;                                                      from [A] Table 2
-
-            # ── Winding (Elektrisola Amidester 200 A200 — IEC 60317-8 / NEMA MW 74) ──────
-            # Source: Elektrisola Enamelled Copper Wire — Manufacturing Programme and Technical Data, Page 3 (product table) and Page 4 (dimensional table) https://www.mintex.si/wp-content/uploads/2018/06/CuL-englisch.pdf
-            # Note: Rac ≈ Rdc assumed — conductor type not specified; skin and proximity effects neglected
-
-            'J_max': 4e6,            # [A/m²]  Maximum current density = 4 A/mm²; standard design practice for naturally cooled inductors
-            'd_strand': 0.500e-3,    # [m]     Strand diameter — largest available; Source: Elektrisola datasheet page 4, nominal diameter column
-            'A_strand': 0.196350e-6, # [m²]    Bare copper area of one strand;     Source: Elektrisola datasheet page 4, section column
-            'rho': 1.709e-8,         # [ohm·m]   Copper resistivity at 20°C;         standard material constant
-
-            # ── Lifetime (Elektrisola Amidester 200 A200) ──────────────────────
-            # Source: Elektrisola Enamelled Copper Wire — Manufacturing Programme and Technical Data, Page 3, product table, thermal values row https://www.mintex.si/wp-content/uploads/2018/06/CuL-englisch.pdf
-            # Model:  Arrhenius thermal aging — IEC 60216 Montanari, G.C., IEEE Electrical Insulation Magazine, Vol. 9, No. 5, 1993.
-
-            'T_insulation_rated': 273 + 210,  # [K]   Temperature index of Amidester 200 — continuous operating temperature at which insulation reaches reference lifetime of 20,000 h
-            'L_insulation_rated': 20000,      # [h]   Reference lifetime at T_ins_rated. Source: Elektrisola datasheet page 3 + IEC 60172 reference point
-            'Ea_insulation': 1.1 * 1.602e-19, # [J]   Activation energy = 1.1 eV converted to Joules Source: Emery, F.T., "Arrhenius model for insulation aging", IEEE Electrical Insulation Magazine — standard value for Class 200 polyesterimide; NOT from Elektrisola datasheet
-            'kb': 1.381e-23,                  # [J/K] Boltzmann constant — physical constant (SI units, matches Ea in Joules)
-            'V_bd': 2400,                     # [V]   Minimum breakdown voltage — Grade 1, cylinder test, 0.500mm wire. Source: Elektrisola datasheet page 4, minimum breakdown voltage column
-
-            'mu_0': 4 * np.pi * 1e-7,  # [H/m]  Permeability of free space (physical constant)
-
-            # Inductor series resistance
-            'R2': 0.05,  # [ohm]
-
-            'L_max_years' : 30 # [Years]  Maximum lifetime possible
+        # Check of the switched voltage against its reference (check_Vs_quality)
+        self.VS_CHECK = {
+            "amp_tol":       0.03,   # [-]   fundamental amplitude error
+            "phase_tol_deg": 1.0,    # [deg] fundamental phase error
+            "avg_rms_tol":   0.02,   # [-]   volt-second tracking error, fraction of the peak
+            "baseband_tol":  0.01,   # [-]   largest harmonic below the carrier, fraction of the fundamental
+            "carrier_guard": 20,     # [-]   orders kept clear below the carrier
         }
 
-        # ----------------------------------------#
-        # LCL filter middle [Capacitor properties] and series resistance
-        # ----------------------------------------#
+        # Derived
+        self.DT = 1.0 / (self.F_GRID * self.SAMPLES_PER_PERIOD)          # [s] time step, 0.5 us
+        self.SAMPLES_PER_SWITCHING_PERIOD = 1.0 / (self.FSW * self.DT)    # [-] 400
 
-        self.C_specs = {
+        # =====================================================================
+        # 6. Design ambient
+        # =====================================================================
+        # The ambient of every sample is T_AMB (section 4).
+        self.T_AMB_DESIGN = 40.0     # [°C] cooling air at which the rated point reaches the rated hot spot;
+                                     #      the maximum permitted by [60076-1] 4.2               [ASSUMED]
 
-            # Product code - B32362A3157J030 # FilterCap MKD AC – Single phase # TDK Electronics
+        # =====================================================================
+        # 7. Inductors L1 and L2
+        # =====================================================================
+        # 7a. The two inductors: inductance and core scale (all core dimensions x scale)
+        self.INDUCTORS = {
+            "L1": {"L": self.L1, "CORE_SCALE": 2.5, "signal_I": "I_L1", "signal_V": "V_L1"},
+            "L2": {"L": self.L2, "CORE_SCALE": 1.5, "signal_I": "I_L2", "signal_V": "V_L2"},
+        }
+        self.I_TOL = 0.005           # [-] fundamental flagged above (1 + I_TOL) I_RATED_RMS        [60076-6] 9.4.1
 
-            # Capacitance
-            #'C': 167e-6*0.8,  # [F]    Capacitance# Keep C what it is just retune the L1 and L2
-            'C': 167e-6,  # [F]    Capacitance# Keep C what it is just retune the L1 and L2
+        # 7b. Core material: Metglas 2605SA1
+        self.MU_0     = 4.0 * np.pi * 1e-7                  # [H/m]   permeability of free space
+        self.RHO_CORE = 7180.0                              # [kg/m3] density                                [Mat]
+        self.K_STEIN  = 0.00336922369454695 * self.RHO_CORE # [W/m3]  Steinmetz k (W/kg x density), f in Hz, B in T [Core] Table 5
+        self.A_STEIN  = 1.30103359460677                    # [-]     Steinmetz alpha (frequency)            [Core] Table 5
+        self.B_STEIN  = 2.13595976775746                    # [-]     Steinmetz beta (flux density)          [Core] Table 5
+        self.B_SAT    = 1.56                                # [T]     saturation flux density                [Mat]
+        self.B_MAX    = 0.7 * self.B_SAT                    # [T]     design limit, 70 % of saturation       [ASSUMED]
+        self.MU_R     = 3000.0                              # [-]     relative permeability, constant        [Core] Fig. 12a
 
+        # 7c. Reference core 4216L1R-B, cut into two C-cores, two gaps, winding on one leg  [Core]
+        self.CORE_REF = {"A": 180e-3,   # [m] overall width                              [Core] Table 1
+                         "B": 240e-3,   # [m] overall height                             [Core] Table 1
+                         "D": 30e-3,    # [m] depth (cast width)                         [Core] Table 1
+                         "E": 50e-3,    # [m] build (thickness)                          [Core] Table 1
+                         "F": 80e-3,    # [m] window width                               [Core] Table 1
+                         "G": 140e-3}   # [m] window height = winding breadth           [Core] Table 1
+        self.AE_REF = 1230e-6           # [m2] effective area = k_f D E, k_f = 0.82      [Core] Table 2
+        self.LE_REF = 583e-3            # [m]  mean magnetic path length                 [Core] Table 2
+        self.LG_LE_MAX = 0.10           # [-]  largest gap ratio l_g / l_e                [Kaz] Ch. 2
 
-            # Dimensions
-            'D_case': 75e-3,
-            'H_case': 152e-3,
-            'L_case': None,
-            'W_case': None,
+        # 7d. Winding: litz bundle of 0.500 mm Amidester 200 strands, grade 1
+        self.J_MAX     = 4e6                                # [A/m2]  4 A/mm2, naturally cooled practice    [ASSUMED]
+        self.D_STRAND  = 0.500e-3                           # [m]     bare strand diameter                   [Wire] p.4
+        self.A_STRAND  = np.pi * self.D_STRAND ** 2 / 4.0   # [m2]    0.19635 mm2                            [Wire] p.4
+        self.R_STRAND_20 = 0.08706                          # [Ohm/m] strand resistance at 20 °C, nominal    [Wire] p.5
+        self.RHO_CU_20 = self.R_STRAND_20 * self.A_STRAND   # [Ohm m] 1.709e-8
+        self.T_K_CU    = 235.0                              # [°C]    temperature constant of copper         [60076-11] Annex D
+        self.KU_MAX    = 0.5                                # [-]     largest window utilisation             [Kaz] Ch. 10
+        self.K_CU      = 0.4                                # [-]     copper fraction of the winding section [ASSUMED]
+        self.K_FIELD   = 1.0                                # [-]     field factor of the 1-D winding field  [Sul]
+        self.V_BD      = 2400.0                             # [V]     minimum breakdown voltage, grade 1     [Wire] p.5
+        self.T_INDEX_ENAMEL = 210.0                         # [°C]    temperature index of the enamel        [Wire] p.3
 
-            # Ratings
-            'I_C_RMS_rated': 30,              # [A]     Rated RMS current # 330
-            'V_C_RMS_Rated': 330,             # [V]     Rated RMS voltage
-            'V_C_Peak_Rated': 460,            # [V]     Rated peak voltage
-            'Temperature_Rated': 273.15 + 70, # [K]     Rated temperature
-            'Lifetime_Rated': 1e5,            # [hours] Rated lifetime
+        # 7e. Hot spot (loading guide of dry-type transformers, applied by analogy)
+        self.INS_CLASS      = 180.0                         # [°C] thermal class of the insulation system  [60085], [ASSUMED]
+        self.THETA_HS_RATED = self.INS_CLASS - 10.0         # [°C] rated hot spot, 170 °C                  [C96] 6.1
+        self.M_EXP          = 0.8                           # [-]  hot-spot rise ~ loss^0.8, natural air   [C96] Eq. (2), [60076-11] 14.3.2
+        self.W_CORE         = 1.0                           # [-]  weight of the core loss in the winding hot spot [ASSUMED]
+        self.HS_ITER_TOL    = 1e-4                          # [K]  convergence of the hot-spot / resistance iteration
+        self.HS_ITER_MAX    = 200                           # [-]
 
-            # Constants
-            'A': 8.5,    # 8.5
-            'n': 9.4,    # 9.4
+        # 7f. Core temperature check (flag only)
+        self.T_CORE_MAX = 150.0      # [°C]     continuous limit of amorphous cores                 [Liu17]
+        self.H_CORE     = 10.0       # [W/m2K]  natural convection, radiation neglected             [Inc] Table 1.1
+        self.WOUND_LEGS = 1          # [-]      legs covered by the winding
 
-            # Thermal
-            'T_C_Rated': 273 + 85,  # [K]    Maximum hotspot temperature
-            'Thermal_resistance_C': None,
-            # [K/W]  Thermal resistance — not given in datasheet; assumed from same company, same dimension (reference product: B32373F5127J030)
+        # 7g. Ageing of the winding insulation
+        self.LIFE_NORMAL_H = 180000.0    # [h] normal life at the rated hot spot                    [C96] 6.2 c)
+        self.HALVING_K     = 10.0        # [K] life halves per 10 K (resin-encapsulated)            [C96] 6.2 a)
 
-            # Loss model
-            'Rs': 3.7e-3,  # [Ohm]  ESR — series resistance of capacitor itself
-            'tan_delta_measured' : 1e-3, # [-]   Total dissipation factor of the capacitor measured at 100 Hz. page 3
-            'f_measured_for_tan_delta':100,  # [Hz] Frequency at which tan_delta_measured was specified page 3
-            'tan_delta_0': None,
-            # [-] Dielectric loss tangent of polypropylene. Derived from datasheet page 3 and page 16:
-            # tan_delta(f) = tan_delta_0 + Rs * omega * C [page 16], tan_delta <= 1.0e-3 at 100 Hz [page 3]
-            # tan_delta_0 = 1e-3 - Rs * 2*pi*100 * C = 1e-3 - 1.9e-3 * 628.3 * 150e-6 = 1e-3 - 1.79e-4 = 8.21e-4
-            # Source: TDK B3236X datasheet page 3 + page 16
+        # =====================================================================
+        # 8. Capacitor bank
+        # =====================================================================
+        # Metallized polypropylene, self-healing AC capacitor; end of life |dC/C| = 3 %   [IEC61071], [B3237X] p.3
+        self.CAN_NAME     = "TDK B32373A2407J050"
+        self.N_PARALLEL   = 2            # [-]   cans in parallel per phase
+        self.C_CAN_R      = 400e-6       # [F]   rated capacitance                                 [B3237X] p.16
+        self.C_CAN_TOL    = 0.05         # [-]   capacitance tolerance (J = +/-5 %)                [B3237X] p.15
+        self.V_RMS_R      = 250.0        # [V]   rated rms voltage, continuous sinusoidal          [B3237X] p.3
+        self.V_N          = 350.0        # [V]   rated AC voltage = largest recurrent peak         [B3237X] p.24, [IEC61071] 3.17
+        self.I_MAX        = 60.0         # [A]   largest continuous rms current                    [B3237X] p.16, [IEC61071] 3.23
+        self.T_HS_MAX     = 85.0         # [°C]  largest hot spot                                  [B3237X] p.3
+        self.T_AMB_MAX    = 70.0         # [°C]  largest operating ambient                         [B3237X] p.3
+        self.K_B          = 8.617333e-5  # [eV/K] Boltzmann constant
+        self.RS_20        = 1.5e-3       # [Ohm] series resistance at 20 °C. Not in [B3237X]; value of the
+                                         #       same rating B32362A2407J050 (400 uF, 250 V)       [B3236] p.10
+        self.RS_FACTOR_HS = 1.25         # [-]   R_s at the largest hot spot = 1.25 R_s(20 °C)     [B3237X] p.29
+        self.T_RS_REF     = 20.0         # [°C]  temperature of RS_20
+        self.TAN_D        = 1.0e-3       # [-]   tan delta at 100 Hz, upper limit                  [B3237X] p.3
+        self.F_TAN_D      = 100.0        # [Hz]  frequency of TAN_D                                [B3237X] p.3
+        self.CAP_ITER_TOL = 1e-6         # [K]   convergence of the hot-spot / R_s iteration
+        self.CAP_ITER_MAX = 100          # [-]
 
-            # Lifetime curves — L [hours] vs T [K] at each voltage stress ratio V/V_rated
-            # Source: TDK Electronics datasheet for B32362A4157J080
-            'lifetime_curves': {1.3: {"T": np.array([273 + 85, 273 + 75, 273 + 70, 273 + 65, 273 + 60, 273 + 55, 273 + 50]),
-                                      "L": np.array([0.15 * 1e5, 0.31 * 1e5, 0.5 * 1e5, 0.8 * 1e5, 1e5, 1.6 * 1e5, 2.25 * 1e5])},
-                                1.2: {"T": np.array([273 + 85, 273 + 75, 273 + 70, 273 + 65, 273 + 60, 273 + 55]),
-                                      "L": np.array([0.26 * 1e5, 0.6 * 1e5, 0.85 * 1e5, 1.4 * 1e5, 1.9 * 1e5, 2.5 * 1e5])},
-                                1.1: {"T": np.array([273 + 85, 273 + 75, 273 + 70, 273 + 65]),
-                                      "L": np.array([0.5 * 1e5, 1.1 * 1e5, 1.75 * 1e5, 2.4 * 1e5])},
-                                1.0: {"T": np.array([273 + 85, 273 + 75, 273 + 70]),
-                                      "L": np.array([1e5, 2.1 * 1e5, 3 * 1e5])},
-                                0.9: {"T": np.array([273 + 85, 273 + 80]),
-                                      "L": np.array([2 * 1e5, 2.8 * 1e5])},
-                                0.8: {"T": np.array([273 + 85, 273 + 80]),
-                                      "L": np.array([4.5 * 1e5, 6 * 1e5])}, },
-
-            'Lifetime_calculations':'Graphical', # [-] 'Graphical' or 'Analytical' # 'Graphical' option finds the lifetime graphically and 'Analytical' finds the lifetime of capacitor analytically
-
-            # Damping resistor
-            'R3': 0.0011754 # [Ohm]  Series resistance placed in parallel with capacitor for passive damping of LCL resonance (PD-3 method)
+        # Lifetime: Arrhenius x inverse power law fitted to the lifetime curves     [WB14] Eq. (1)
+        self.T0_REF     = 85.0           # [°C] reference hot spot of the curves                    [B3237X] p.31
+        self.T_LIFE_REF = 1.0e5          # [h]  life at V_RMS_R and 85 °C, |dC/C| <= 3 %            [B3237X] p.3
+        self.N_RANGE_WB = (7.0, 9.4)     # [-]  voltage exponent of MPP capacitors, for the fit check [WB14] Sec. III-B
+        # Curve points {V / V_RMS_R: {"T": hot spot [°C], "L": life [h]}}, read by eye (+/-5 %) [B3237X] Fig. 18
+        self.LIFETIME_POINTS = {
+            1.3: {"T": np.array([85, 75, 70, 65, 60, 55, 50]),
+                  "L": np.array([0.155, 0.33, 0.49, 0.73, 1.05, 1.56, 2.22]) * 1e5},
+            1.2: {"T": np.array([85, 75, 70, 65, 60]),
+                  "L": np.array([0.28, 0.59, 0.86, 1.29, 1.87]) * 1e5},
+            1.1: {"T": np.array([85, 75, 70, 65]),
+                  "L": np.array([0.52, 1.05, 1.61, 2.32]) * 1e5},
+            1.0: {"T": np.array([85, 75]),
+                  "L": np.array([1.0, 2.15]) * 1e5},
+            0.9: {"T": np.array([85]),
+                  "L": np.array([2.1]) * 1e5},
         }
 
+        # =====================================================================
+        # 9. Lifetime over the profile and reliability
+        # =====================================================================
+        # Lifetime: the life of every sample is combined with Miner's rule, D = sum(dt_i / L_i),
+        # and the profile is repeated until D = 1.                                        [Min45]
+        # Reliability: Monte Carlo with static parameters and a Weibull fit through two
+        # percentiles, then series groups (3 L1, 3 L2, 6 cans) and the whole filter.     [Nov], [Mad]
+        self.MONTE_CARLO  = True
+        self.MC_RUNS      = 10000        # [-] Monte Carlo samples per component                   [Nov] Sec. VI
+        self.MC_SIGMA     = 0.05         # [-] relative standard deviation of every varied parameter [Nov]
+        self.MC_SEED_IND  = 1            # [-] seed of the inductors (same random numbers in every sample)
+        self.MC_SEED_CAP  = 2            # [-] seed of the capacitors
+        self.MC_FLOOR     = 0.01         # [-] lower bound of the factors (1 + sigma z), no negative samples
+        self.MC_CHUNK     = 2_000_000    # [-] largest array (MC runs x operating points) held at once, memory only
+        self.HOURS_PER_YEAR = 8760.0     # [h]
+        self.B_PERCENT    = 10.0         # [%] B_x lifetime reported (B10)
+        self.N_PER_GROUP  = 3            # [-] inductors of one kind in series, one per phase       [Mad] Eq. (19)
+        self.N_CANS       = self.N_PARALLEL * self.N_PHASES   # [-] 6 cans in series (any can ends the bank)
+        self.BETA_TESTED  = 3.0          # [-] Weibull shape measured on magnet-wire coils, comparison [Mad] Table II
+        self.BETA_REF_CAP = 5.13         # [-] Weibull shape used for the filter capacitors, comparison [Zhou20]
+        self.BETA_FILM    = (1.2, 1.8)   # [-] Weibull slopes of film capacitors, comparison        [Gal]
 
-        '''
-        self.C_specs = {
-
-            # Product code - B32362A4157J080 # FilterCap MKD AC – Single phase # TDK Electronics
-
-            # Capacitance
-            # 'C': 167e-6*0.8,  # [F]    Capacitance# Keep C what it is just retune the L1 and L2
-            'C': 167e-6,  # [F]    Capacitance# Keep C what it is just retune the L1 and L2
-
-            # Dimensions
-            'D_case': 85e-3,
-            'H_case': 197e-3,
-            'L_case': None,
-            'W_case': None,
-
-            # Ratings
-            'I_C_RMS_rated': 50,  # [A]     Rated RMS current # 330
-            'V_C_RMS_Rated': 480,  # [V]     Rated RMS voltage
-            'V_C_Peak_Rated': 680,  # [V]     Rated peak voltage
-            'Temperature_Rated': 273.15 + 70,  # [K]     Rated temperature
-            'Lifetime_Rated': 1e5,  # [hours] Rated lifetime
-
-            # Constants
-            'A': 8.5,  # 8.5
-            'n': 9.4,  # 9.4
-
-            # Thermal
-            'T_C_Rated': 273 + 85,  # [K]    Maximum hotspot temperature
-            'Thermal_resistance_C': None,
-            # [K/W]  Thermal resistance — not given in datasheet; assumed from same company, same dimension (reference product: B32373F5127J030)
-
-            # Loss model
-            'Rs': 3.7e-3,  # [Ohm]  ESR — series resistance of capacitor itself
-            'tan_delta_measured': 1e-3,  # [-]   Total dissipation factor of the capacitor measured at 100 Hz. page 3
-            'f_measured_for_tan_delta': 100,  # [Hz] Frequency at which tan_delta_measured was specified page 3
-            'tan_delta_0': None,
-            # [-] Dielectric loss tangent of polypropylene. Derived from datasheet page 3 and page 16:
-            # tan_delta(f) = tan_delta_0 + Rs * omega * C [page 16], tan_delta <= 1.0e-3 at 100 Hz [page 3]
-            # tan_delta_0 = 1e-3 - Rs * 2*pi*100 * C = 1e-3 - 1.9e-3 * 628.3 * 150e-6 = 1e-3 - 1.79e-4 = 8.21e-4
-            # Source: TDK B3236X datasheet page 3 + page 16
-
-            # Lifetime curves — L [hours] vs T [K] at each voltage stress ratio V/V_rated
-            # Source: TDK Electronics datasheet for B32362A4157J080
-            'lifetime_curves': {
-                1.3: {"T": np.array([273 + 85, 273 + 75, 273 + 70, 273 + 65, 273 + 60, 273 + 55, 273 + 50]),
-                      "L": np.array([0.15 * 1e5, 0.31 * 1e5, 0.5 * 1e5, 0.8 * 1e5, 1e5, 1.6 * 1e5, 2.25 * 1e5])},
-                1.2: {"T": np.array([273 + 85, 273 + 75, 273 + 70, 273 + 65, 273 + 60, 273 + 55]),
-                      "L": np.array([0.26 * 1e5, 0.6 * 1e5, 0.85 * 1e5, 1.4 * 1e5, 1.9 * 1e5, 2.5 * 1e5])},
-                1.1: {"T": np.array([273 + 85, 273 + 75, 273 + 70, 273 + 65]),
-                      "L": np.array([0.5 * 1e5, 1.1 * 1e5, 1.75 * 1e5, 2.4 * 1e5])},
-                1.0: {"T": np.array([273 + 85, 273 + 75, 273 + 70]),
-                      "L": np.array([1e5, 2.1 * 1e5, 3 * 1e5])},
-                0.9: {"T": np.array([273 + 85, 273 + 80]),
-                      "L": np.array([2 * 1e5, 2.8 * 1e5])},
-                0.8: {"T": np.array([273 + 85, 273 + 80]),
-                      "L": np.array([4.5 * 1e5, 6 * 1e5])}, },
-
-            'Lifetime_calculations': 'Graphical',
-            # [-] 'Graphical' or 'Analytical' # 'Graphical' option finds the lifetime graphically and 'Analytical' finds the lifetime of capacitor analytically
-
-            # Damping resistor
-            'R3': 0.0011754
-            # [Ohm]  Series resistance placed in parallel with capacitor for passive damping of LCL resonance (PD-3 method)
-        }
-        '''
-
-        # ----------------------------------------#
-        # Transformer specs
-        # ----------------------------------------#
-
-        self.trafo_specs = {
-
-            # References
-            # [C] Datasheet → Siemens AG, "Planning data for oil-immersed transformers FITformer®", Erlangen, Germany, Jun. 2020. 1,000 kVA row, AA0-Ak loss series, EN 50588-1 / IEC TS 60076-20 level 2
-            # [D] IEEE Std C57.110-2018
-            # [E] IEC 60076-7:2018
-
-            # ── Ratings ──────────────────────────────────────────────────────
-            'S_r': 1e6,  # [VA] Rated apparent power; matched to the inverter rating.                    from [C]
-            'V_LV': 690,  # [V]  Rated line-to-line voltage of the LV winding; matched to the converter terminal
-            'I_R': (1e6 / (np.sqrt(3) * 690)), # [A]  Rated LV current; sets the per-unit loading. Can be computed at runtime from S_r and V_LV
-
-            # ── Losses ───────────────────────────────────────────────────────
-            'P_LL_R': 7600, # [W]  Rated load loss at the reference winding temperature of 75 °C.           from [C] column Pk75
-            'P_NL': 693, # [W]  No-load (core) loss; enters the total loss unmodified, being voltage-driven rather than current-driven. from [C] column P0
-
-            # ── Load-loss split (C57.110) ────────────────────────────────────
-            'sigma': 0.05, # [-] Total stray loss as a fraction of the rated load loss. NOT tabulated by [D], which obtains it by subtraction from test data; assumed here and swept for sensitivity
-            'eddy_share': 0.33, # [-] Share of the total stray loss attributed to the winding eddy loss; liquid-immersed value, the remainder being other stray loss. from [D]
-            'P_R': None,  # [W]  Rated ohmic (I²R) loss; takes no harmonic correction. Computed at runtime
-            'P_EC': None,  # [W]  Rated winding eddy-current loss; scaled by F_HL. Computed at runtime
-            'P_OSL': None, # [W]  Rated other stray loss in tank, connections and clamping structure; scaled by F_HL_STR. Computed at runtime
-
-            # ── Harmonic loss factor exponents (C57.110) ─────────────────────
-            'k_F_HL': 2.0, # [-] Frequency exponent of the winding eddy loss; the induced eddy EMF scales with frequency and the loss with its square. Fixed by physics. from [D]
-            'k_F_HL_STR': 0.8, # [-] Frequency exponent of the other stray loss; the structural members are thick relative to the skin depth, so the loss rises far more slowly with frequency. Blanket empirical value. from [D]
-            'h_max_used': None, # [-] Highest harmonic order included in the summation; None uses the full spectrum, 50 reproduces the standard as applied in practice
-
-            # ── Thermal model (IEC 60076-7, ONAN) ────────────────────────────
-            'x_oil': 0.8, # [-] Oil exponent; convection improves as the oil warms, so the top-oil rise grows more slowly than the loss.        from [E]
-            'y_winding': 1.6, # [-] Winding exponent; exceeds the oil exponent because the winding-to-oil gradient is governed by the oil viscosity, which falls as the oil warms. from [E]
-            'Theta_TO_R': 55, # [K] Rated top-oil rise above ambient. Typical value for 65 °C-rise mineral-oil-immersed distribution transformers.  from [F] IEEE C57.12.00 / C57.91
-            'Theta_g_R': 25, # [K] Rated hot-spot gradient above top oil. Defined at the hot spot, so the non-uniform distribution of the eddy loss over the winding is already included.  from [F]
-
-            # ── Lifetime ─────────────────────────────────────────────────────
-            'Theta_ref': 110, # [°C] Hot-spot temperature at which the ageing acceleration factor equals unity; 98 for non-thermally-upgraded Kraft paper [E], 110 for thermally upgraded paper (IEEE C57.91). A property of the insulation, hence a user input
-            'L_normal': 180000, # [h]  Normal insulation life at Theta_ref; follows from the Theta_ref selection and the end-of-life criterion adopted. from [E]
-        }
-
-        # ----------------------------------------#
-        # Monte Carlo inputs
-        # ----------------------------------------#
-
-        self.Monte_carlo_inputs = {
-            "number_of_samples": 10000,
-            "normal_distribution": 0.01,
-            "rng_original": np.random.default_rng(42)
-        }
+        # =====================================================================
+        # 10. Figures
+        # =====================================================================
+        self.FIG_FORMAT    = "png"       # "pdf" or "png"
+        self.FIG_DPI       = 300
+        self.FONT_FAMILY   = ["Calibri", "Carlito", "Arial", "DejaVu Sans"]
+        self.FONT_SIZE     = 15
+        self.FIG_WIDTH     = 6.4         # [in] one-column figure; scaled to 3.5 in in the paper, 15 pt -> 8 pt
+        self.FIG_PANEL_H   = 2.4         # [in] height of one panel in stacked figures
+        self.PLOT_MAX_POINTS = 4000      # [-] longer profiles are binned: mean per bin as a line, min-max as a band
+        self.PLOT_BINS       = 400       # [-] largest number of bins; the bin is the shortest calendar unit
+                                         #     (minute, 10 min, hour, 6 h, day, week, month, year) that keeps below it
+        self.COLOR_IND     = "#0000FF"   # inductive operation
+        self.COLOR_CAP     = "#FF0000"   # capacitive operation
+        self.COLOR_RATED   = "#808080"   # rated point / reference lines
+        # One colour per component, the same in every figure (Okabe-Ito, colour-vision safe)
+        self.COLOR_L1      = "#0072B2"   # inverter-side inductor L1
+        self.COLOR_C       = "#D55E00"   # capacitor bank C
+        self.COLOR_L2      = "#009E73"   # grid-side inductor L2
+        self.COLOR_FILTER  = "#000000"   # whole LCL filter
+        self.COLOR_AMB     = "#808080"   # ambient temperature
+        self.COLOR_P       = "#0072B2"   # active power
+        self.COLOR_Q       = "#CC79A7"   # reactive power
+        self.COLOR_S       = "#000000"   # apparent power
