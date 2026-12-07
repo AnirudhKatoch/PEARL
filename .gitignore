@@ -1,5 +1,19 @@
+# Data
 *.parquet
 *.csv
+
+# Copyrighted material (papers, standards, datasheets)
 Research papers/
 Research Papers/
-z/
+Spec Sheet/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editor
+.idea/
+
+# Scratch (file or folder, at any depth)
+z
