@@ -27,6 +27,10 @@ Sign convention (as in the LCL filter module of PEARL):
     Q > 0 capacitive (Q injected), Q < 0 inductive (Q absorbed).
 Temperatures are in °C, lifetimes in hours unless the name says years.
 Values marked [ASSUMED] are choices of this module, not taken from a source.
+Values marked [20-YEAR DESIGN] are changed from the datasheet on purpose (see section 6): the
+inputs describe a virtual capacitor that reaches a life of exactly 20 years at 1 MVA, unity power
+factor and 25 °C ambient in continuous operation, with the current per can within its rating.
+The datasheet values are kept in the comment next to each changed input.
 
 Sources
     [KR06]     J. W. Kolar and S. D. Round, "Analytical calculation of the RMS current stress on the
@@ -62,7 +66,6 @@ Sources
 
 import os
 import numpy as np
-
 
 class Input_parameters_class:
 
@@ -159,13 +162,28 @@ class Input_parameters_class:
         # 5. Design ambient
         # =====================================================================
         # The ambient of every sample is T_AMB (section 3).
-        self.T_AMB_DESIGN = 40.0     # [°C] ambient of the rated point, as in the LCL filter module         [ASSUMED]
+        self.T_AMB_DESIGN = 25.0     # [°C] ambient of the rated point                                [20-YEAR DESIGN]
+                                     #      Was 40.0 (as in the LCL filter module). The 20-year design is made
+                                     #      for 25 °C ambient, so the rated point is evaluated there.
 
         # =====================================================================
         # 6. Capacitor bank
         # =====================================================================
         # Metallized polypropylene DC-link capacitor, self-healing, aluminium can with resin top   [B25694M] p.2
-        self.CAN_NAME       = "TDK B25694M0238K903"
+        #
+        # [20-YEAR DESIGN] Why the datasheet values are changed:
+        #   With the datasheet values, a can at the rated point (1 MVA, pf 1, 800 V, 25 °C) carries
+        #   110.5 A, reaches a hot spot of only 37.3 °C and lasts about 2000 years: the bank size is set
+        #   by the current rating (884 A / 120 A per can -> 8 cans), not by the lifetime. Fewer cans would
+        #   exceed the current rating. To obtain a can that lasts exactly 20 years at that point without
+        #   exceeding its current rating, the loss of the can is raised instead: ESR x 4.395, which gives
+        #   a hot spot of 79.0 °C (limit 85 °C) and a life of 20.000 years by the datasheet lifetime curves.
+        #   This describes a smaller, cheaper can (higher ESR) that is fully used by the 20-year target.
+        #   The current ratings are recomputed from the datasheet's own thermal rule with the new ESR,
+        #   so the virtual datasheet stays consistent (I_MAX_POINTS below). The lifetime data (L_REF,
+        #   LIFETIME_POINTS) and the thermal resistance R_TH are the datasheet values.
+        #   To return to the real capacitor, restore the values in the comments marked "datasheet".
+        self.CAN_NAME       = "Virtual can for a 20-year life, derived from TDK B25694M0238K903"   # datasheet: "TDK B25694M0238K903"
         self.CAPACITOR_TYPE = "film"       # [-] "film" or "electrolytic", selects the admissible lifetime models
         self.N_SERIES       = 1            # [-] cans in series (V_DC shared equally)
         self.N_PARALLEL     = 8            # [-] cans in parallel (ripple current shared equally).
@@ -184,16 +202,21 @@ class Input_parameters_class:
         # Largest continuous rms current per can at the given ambient                            [B25694M] p.4
         #   60 °C ambient: T_HS <= 85 °C with Delta T <= 25 K; 70 °C ambient: Delta T <= 15 K;
         #   natural convection 10 W/(m2 K). Typical values at 1 kHz.                              [B25694M] p.4 notes 2/3
-        self.I_MAX_POINTS = {"T_amb": np.array([60.0, 70.0]),     # [°C]
-                             "I_max": np.array([120.0, 115.0])}   # [A]
-        # Below 60 °C the current is held at 120 A (largest value of the series, derating curve)  [B25694M] p.11
+        # [20-YEAR DESIGN] Recomputed with the same rule and the raised ESR, I_max = sqrt(dT / (ESR R_th)):
+        #   25 °C: dT = 85 - 25 = 60 K -> 116.5 A;  60 °C: dT = 25 K -> 75.2 A;  70 °C: dT = 15 K -> 58.3 A.
+        #   The 110.5 A of the rated point is within the rating at 25 °C (116.5 A). Above about 33 °C ambient
+        #   this virtual can would be overloaded: it is designed for 25 °C only.
+        #   datasheet: {"T_amb": [60, 70], "I_max": [120, 115]}, held at 120 A below 60 °C   [B25694M] p.4, p.11
+        self.I_MAX_POINTS = {"T_amb": np.array([25.0, 60.0, 70.0]),      # [°C]
+                             "I_max": np.array([116.5, 75.2, 58.3])}     # [A]                     [20-YEAR DESIGN]
         self.I_PEAK   = 15.8e3             # [A]   largest repetitive peak current                            [B25694M] p.4
         self.I_SURGE  = 47.5e3             # [A]   largest surge current                                      [B25694M] p.4
 
         # 6b. Losses
         # Only ripple losses I^2 ESR are counted. The datasheet gives no insulation resistance,
         # so leakage losses are not modelled (below 0.1 W for comparable film cans).            [ASSUMED]
-        self.ESR      = 0.67e-3            # [Ohm] typical ESR at 1 kHz                                       [B25694M] p.4 note 4
+        self.ESR      = 2.9447e-3          # [Ohm] ESR, raised x4.395 for a life of exactly 20 years   [20-YEAR DESIGN]
+                                           #       datasheet: 0.67e-3 Ohm, typical at 1 kHz             [B25694M] p.4 note 4
         self.F_ESR    = 1e3                # [Hz]  frequency of ESR                                           [B25694M] p.4
         # The ripple lies around FSW and its sidebands. ESR = R_s + tan(d0)/(w C) [B25694M] p.16;
         # tan(d0) is not given, but with about 2e-4 for polypropylene and C = 2305 uF the dielectric
@@ -273,8 +296,8 @@ class Input_parameters_class:
         # =====================================================================
         # Lifetime: the life of every sample is combined with Miner's rule, D = sum(dt_i / L_i),
         # and the profile is repeated until D = 1.                                        [Min45], [Ste21] Eq. (19)
-        # Reliability: Monte Carlo with static parameters over the whole profile and a Weibull fit
-        # through two percentiles, then the bank as a series system of N_CANS cans.       [Nov], [Mad]
+        # Reliability: Monte Carlo with semi-dynamic parameters (MC-SDP, [Nov] Sec. IV-B) over the whole
+        # profile, Weibull fit through two percentiles, then the bank as N_CANS cans in series. [Nov], [Mad]
         self.MONTE_CARLO  = True
         self.MC_RUNS      = 10000          # [-] Monte Carlo samples per can                              [Nov] Sec. VI
         self.MC_SIGMA     = 0.05           # [-] relative standard deviation of every varied parameter    [Nov]
