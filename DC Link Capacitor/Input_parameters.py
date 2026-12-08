@@ -28,9 +28,9 @@ Sign convention (as in the LCL filter module of PEARL):
 Temperatures are in °C, lifetimes in hours unless the name says years.
 Values marked [ASSUMED] are choices of this module, not taken from a source.
 Values marked [20-YEAR DESIGN] are changed from the datasheet on purpose (see section 6): the
-inputs describe a virtual capacitor that reaches a life of exactly 20 years at 1 MVA, unity power
-factor and 25 °C ambient in continuous operation, with the current per can within its rating.
-The datasheet values are kept in the comment next to each changed input.
+calibration factor K_CAL multiplies both the ESR and the thermal resistance of the datasheet, so
+that the can reaches a life of exactly 20 years at 1 MVA, unity power factor and 25 °C ambient in
+continuous operation, with the current per can within its rating. K_CAL = 1 gives the datasheet can.
 
 Sources
     [KR06]     J. W. Kolar and S. D. Round, "Analytical calculation of the RMS current stress on the
@@ -176,13 +176,16 @@ class Input_parameters_class:
         #   110.5 A, reaches a hot spot of only 37.3 °C and lasts about 2000 years: the bank size is set
         #   by the current rating (884 A / 120 A per can -> 8 cans), not by the lifetime. Fewer cans would
         #   exceed the current rating. To obtain a can that lasts exactly 20 years at that point without
-        #   exceeding its current rating, the loss of the can is raised instead: ESR x 4.395, which gives
-        #   a hot spot of 79.0 °C (limit 85 °C) and a life of 20.000 years by the datasheet lifetime curves.
-        #   This describes a smaller, cheaper can (higher ESR) that is fully used by the 20-year target.
-        #   The current ratings are recomputed from the datasheet's own thermal rule with the new ESR,
-        #   so the virtual datasheet stays consistent (I_MAX_POINTS below). The lifetime data (L_REF,
-        #   LIFETIME_POINTS) and the thermal resistance R_TH are the datasheet values.
-        #   To return to the real capacitor, restore the values in the comments marked "datasheet".
+        #   exceeding its current rating, its temperature rise is raised instead. The rise is
+        #   I^2 ESR R_th [B25694M] p.16, so ESR and R_th are both multiplied by the same calibration
+        #   factor K_CAL (ESR x R_th x K_CAL^2). K_CAL = 2.09644 gives a hot spot of 79.0 °C (limit 85 °C)
+        #   and a life of 20.0 years by the datasheet lifetime curves. This describes a smaller can
+        #   (higher ESR, less surface for cooling) that is fully used by the 20-year target.
+        #   The current ratings follow from the datasheet's own thermal rule with the calibrated ESR and
+        #   R_th (section 6c), so the virtual datasheet stays consistent. The lifetime data (L_REF,
+        #   LIFETIME_POINTS) are the datasheet values. K_CAL = 1.0 returns to the real capacitor.
+        self.K_CAL = 2.09644               # [-] calibration factor on ESR and R_TH                       [20-YEAR DESIGN]
+                                           #     datasheet: 1.0
         self.CAN_NAME       = "Virtual can for a 20-year life, derived from TDK B25694M0238K903"   # datasheet: "TDK B25694M0238K903"
         self.CAPACITOR_TYPE = "film"       # [-] "film" or "electrolytic", selects the admissible lifetime models
         self.N_SERIES       = 1            # [-] cans in series (V_DC shared equally)
@@ -199,24 +202,20 @@ class Input_parameters_class:
                             (1.20, "5 min daily"),
                             (1.30, "1 min daily")]
         self.V_TT     = 1.5 * self.V_R     # [V]   voltage test between terminals, 10 s                       [B25694M] p.3
-        # Largest continuous rms current per can at the given ambient                            [B25694M] p.4
+        # Largest continuous rms current per can at the given ambient, datasheet table          [B25694M] p.4
         #   60 °C ambient: T_HS <= 85 °C with Delta T <= 25 K; 70 °C ambient: Delta T <= 15 K;
-        #   natural convection 10 W/(m2 K). Typical values at 1 kHz.                              [B25694M] p.4 notes 2/3
-        # [20-YEAR DESIGN] Recomputed with the same rule and the raised ESR, I_max = sqrt(dT / (ESR R_th)):
-        #   25 °C: dT = 85 - 25 = 60 K -> 116.5 A;  60 °C: dT = 25 K -> 75.2 A;  70 °C: dT = 15 K -> 58.3 A.
-        #   The 110.5 A of the rated point is within the rating at 25 °C (116.5 A). Above about 33 °C ambient
-        #   this virtual can would be overloaded: it is designed for 25 °C only.
-        #   datasheet: {"T_amb": [60, 70], "I_max": [120, 115]}, held at 120 A below 60 °C   [B25694M] p.4, p.11
-        self.I_MAX_POINTS = {"T_amb": np.array([25.0, 60.0, 70.0]),      # [°C]
-                             "I_max": np.array([116.5, 75.2, 58.3])}     # [A]                     [20-YEAR DESIGN]
+        #   natural convection 10 W/(m2 K). Typical values at 1 kHz. Held at 120 A below 60 °C.   [B25694M] p.4 notes 2/3, p.11
+        #   The rating used in the checks, I_MAX_POINTS, is derived in section 6c.
+        self.I_MAX_DATASHEET = {"T_amb": np.array([60.0, 70.0]),        # [°C]
+                                "I_max": np.array([120.0, 115.0])}      # [A]
         self.I_PEAK   = 15.8e3             # [A]   largest repetitive peak current                            [B25694M] p.4
         self.I_SURGE  = 47.5e3             # [A]   largest surge current                                      [B25694M] p.4
 
         # 6b. Losses
         # Only ripple losses I^2 ESR are counted. The datasheet gives no insulation resistance,
         # so leakage losses are not modelled (below 0.1 W for comparable film cans).            [ASSUMED]
-        self.ESR      = 2.9447e-3          # [Ohm] ESR, raised x4.395 for a life of exactly 20 years   [20-YEAR DESIGN]
-                                           #       datasheet: 0.67e-3 Ohm, typical at 1 kHz             [B25694M] p.4 note 4
+        self.ESR_DATASHEET = 0.67e-3       # [Ohm] ESR, typical at 1 kHz                                      [B25694M] p.4 note 4
+        self.ESR      = self.K_CAL * self.ESR_DATASHEET   # [Ohm] 1.405 mOhm with K_CAL = 2.09644       [20-YEAR DESIGN]
         self.F_ESR    = 1e3                # [Hz]  frequency of ESR                                           [B25694M] p.4
         # The ripple lies around FSW and its sidebands. ESR = R_s + tan(d0)/(w C) [B25694M] p.16;
         # tan(d0) is not given, but with about 2e-4 for polypropylene and C = 2305 uF the dielectric
@@ -226,10 +225,21 @@ class Input_parameters_class:
 
         # 6c. Thermal
         # T_HS = T_A + I_rms^2 ESR R_th                                                          [B25694M] p.16
-        self.R_TH     = 1.5                # [K/W] ambient to hot spot, natural convection 10 W/(m2 K)        [B25694M] p.4 note 6
+        self.R_TH_DATASHEET = 1.5          # [K/W] ambient to hot spot, natural convection 10 W/(m2 K)        [B25694M] p.4 note 6
+        self.R_TH     = self.K_CAL * self.R_TH_DATASHEET  # [K/W] 3.145 K/W with K_CAL = 2.09644        [20-YEAR DESIGN]
         self.T_HS_MAX = 85.0               # [°C]  largest hot-spot temperature                               [B25694M] p.3
         self.T_MIN    = -40.0              # [°C]  lower category temperature                                 [B25694M] p.3
         self.T_UPPER  = 85.0               # [°C]  upper category temperature, climatic category 40/85/56     [B25694M] p.3
+
+        # Current rating used in the checks: the datasheet table, limited by the thermal rule
+        # T_HS_MAX = T_A + I_max^2 ESR R_th, i.e. I_max = sqrt((T_HS_MAX - T_A) / (ESR R_th))   [B25694M] p.4, p.16
+        #   K_CAL = 1.0:    120 A, 120 A, 115 A at 25, 60, 70 °C (the datasheet values)
+        #   K_CAL = 2.09644: 116.5 A, 75.2 A, 58.3 A. The 110.5 A of the rated point is within the rating
+        #   at 25 °C; above about 33 °C ambient this virtual can is overloaded: it is designed for 25 °C.
+        T_pts = np.array([25.0, 60.0, 70.0])                                                       # [°C]
+        I_ds  = np.interp(T_pts, self.I_MAX_DATASHEET["T_amb"], self.I_MAX_DATASHEET["I_max"])     # [A] 120 A held below 60 °C
+        I_th  = np.sqrt((self.T_HS_MAX - T_pts) / (self.ESR * self.R_TH))                          # [A]
+        self.I_MAX_POINTS = {"T_amb": T_pts, "I_max": np.round(np.minimum(I_ds, I_th), 1)}
 
         # 6d. Mechanical (documentation only)                                                    [B25694M] p.4
         self.CAN_D    = 116e-3             # [m]   diameter
