@@ -25,7 +25,7 @@ import pandas as pd
 from mother_function import mother_function
 
 
-RUN                = "pf_sweep"  # "pf_sweep" (21 scenarios) or "pv_day" (one-day example)
+RUN                = "pv_day"  # "pf_sweep" (21 scenarios) or "pv_day" (one-day example)
 
 S_RATED            = 1e6         # [VA] must match Input_parameters
 T_AMB              = 40.0        # [°C] ambient of the sweep

@@ -72,9 +72,11 @@ class Calculation_functions_class:
             raise ValueError(f"P_in has {p.P.size} samples, Q_in has {p.Q.size}.")
         if p.PROFILE_SIZE == 0:
             raise ValueError("The mission profile is empty.")
-        for name, x in (("P_in", p.P), ("Q_in", p.Q), ("T_amb_in", p.T_AMB)):
+        for name, x in (("P_in", p.P), ("Q_in", p.Q), ("T_amb_in", p.T_AMB), ("VG_LL_in", p.VG_LL), ("VDC_in", p.VDC)):
             if not np.all(np.isfinite(x)):
                 raise ValueError(f"{name} contains NaN or inf at samples {np.flatnonzero(~np.isfinite(x))[:10]}.")
+        if np.any(p.VG_LL <= 0) or np.any(p.VDC <= 0):
+            raise ValueError("VG_LL and VDC must be positive in every sample.")
         if p.SECONDS_PER_SAMPLE <= 0:
             raise ValueError("seconds_per_sample must be positive.")
 
@@ -117,24 +119,28 @@ class Calculation_functions_class:
     @staticmethod
     def unique_operating_points(p):
         """
-        Samples with the same rounded P, Q and T_amb are solved once.
+        Samples with the same rounded P, Q, T_amb, VG_LL and VDC are solved once.
 
         Returns
         -------
-        points : DataFrame, one row per unique point: P [W], Q [var], T_amb [°C], off, count,
-                 el_index (row of pq for the electrical model, which depends on P and Q only)
+        points : DataFrame, one row per unique point: P [W], Q [var], T_amb [°C], VG_LL [V], VDC [V],
+                 off, count, el_index (row of pq for the electrical model, which depends on
+                 P, Q, VG_LL and VDC only)
         inverse : array, profile sample -> row of points
-        pq : array (n, 2), unique (P, Q) of the electrical model
+        pq : array (n, 4), unique (P, Q, VG_LL, VDC) of the electrical model
         """
         P = np.round(p.P / p.P_ROUND) * p.P_ROUND
         Q = np.round(p.Q / p.Q_ROUND) * p.Q_ROUND
         T = np.round(p.T_AMB / p.T_AMB_ROUND) * p.T_AMB_ROUND
+        VG = np.round(p.VG_LL / p.V_ROUND) * p.V_ROUND
+        VDC = np.round(p.VDC / p.V_ROUND) * p.V_ROUND
         off = (p.S < p.S_OFF).astype(float)
-        keys = np.column_stack([P, Q, T, off])
+        keys = np.column_stack([P, Q, VG, VDC, T, off])
         uniq, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
-        pq, el_index = np.unique(uniq[:, :2], axis=0, return_inverse=True)
-        points = pd.DataFrame({"P [W]": uniq[:, 0], "Q [var]": uniq[:, 1], "T_amb [°C]": uniq[:, 2],
-                               "off": uniq[:, 3].astype(bool), "count": counts,
+        pq, el_index = np.unique(uniq[:, :4], axis=0, return_inverse=True)
+        points = pd.DataFrame({"P [W]": uniq[:, 0], "Q [var]": uniq[:, 1], "VG_LL [V]": uniq[:, 2],
+                               "VDC [V]": uniq[:, 3], "T_amb [°C]": uniq[:, 4],
+                               "off": uniq[:, 5].astype(bool), "count": counts,
                                "el_index": np.asarray(el_index).ravel()})
         return points, np.asarray(inverse).ravel(), pq
 
@@ -164,9 +170,9 @@ class Calculation_functions_class:
         I_base = p.I_RATED_RMS if D["ripple_base"] == "rms" else p.I_RATED_PK
         L_grid = D["L_grid"]
 
-        C_max = D["C_max_fraction"] * p.S_RATED / (w1 * p.VG_LL ** 2)
-        L_T_max = D["L_total_max_fraction"] * p.VG_LL ** 2 / (w1 * p.S_RATED)
-        L1 = (np.sqrt(3) / 12) * p.VDC * M / (D["current_ripple_limit"] * I_base * p.FSW)
+        C_max = D["C_max_fraction"] * p.S_RATED / (w1 * p.VG_LL_RATED ** 2)
+        L_T_max = D["L_total_max_fraction"] * p.VG_LL_RATED ** 2 / (w1 * p.S_RATED)
+        L1 = (np.sqrt(3) / 12) * p.VDC_RATED * M / (D["current_ripple_limit"] * I_base * p.FSW)
 
         C_c = C_max * np.arange(1, D["num_C_values"] + 1) / D["num_C_values"]
         L2_c = np.maximum((1 + 1 / D["delta"]) / (wsw ** 2 * C_c) - L_grid, 0.0)
@@ -239,16 +245,18 @@ class Calculation_functions_class:
         return Z_L1, Z_L2, Z_g, Z_C
 
     @staticmethod
-    def reference_phasors(P, Q, p, C):
+    def reference_phasors(P, Q, p, C, VG_PH=None):
         """
         Fundamental phasors (peak) for the requested P and Q at the grid-side terminals of L2.
         Generator convention, S = 3 V I*:  I_g = conj((P + jQ) / 3 / V_g).  Q > 0 makes I_g lag
         V_g (capacitive operation, Q injected).
         Back through the filter (KVL, KCL):                                               [Han19]
             V_node = V_g + Z_L2 I_g,   I_C = V_node / Z_C,   I_L1 = I_g + I_C,   V_s = V_node + Z_L1 I_L1
+        VG_PH: grid phase voltage (rms) of this operating point, None = rated.
         """
-        V_g = np.sqrt(2.0) * p.VG_PH + 0j
-        I_g = np.sqrt(2.0) * np.conj((P + 1j * Q) / 3.0 / p.VG_PH)
+        VG_PH = p.VG_PH_RATED if VG_PH is None else VG_PH
+        V_g = np.sqrt(2.0) * VG_PH + 0j
+        I_g = np.sqrt(2.0) * np.conj((P + 1j * Q) / 3.0 / VG_PH)
         Z_L1, Z_L2, _, Z_C = Calculation_functions_class.filter_impedances(1, p, C)
         V_node = V_g + Z_L2 * I_g
         I_C = V_node / Z_C
@@ -308,18 +316,19 @@ class Calculation_functions_class:
         return R, F
 
     @staticmethod
-    def phase_voltage_spectrum(R, F, h, p):
+    def phase_voltage_spectrum(R, F, h, p, VDC=None):
         """
         Peak phasors of the switched phase-A voltage at the orders h, exact for the given edges.
         Pole voltage v_k = (Vdc/2)(2 s_k - 1), s_k = 1 between R and F. For h >= 1
             V_k,h = (2/T) int v_k exp(-j h w1 t) dt = (4 Vdc/2 / T) sum_n (exp(-j h w1 R_n) - exp(-j h w1 F_n)) / (j h w1)
         Three-wire inverter: the common mode (V_a + V_b + V_c)/3 does not reach the filter.      [Hol03]
             V_s,h = V_a,h - (V_a,h + V_b,h + V_c,h) / 3
+        VDC: DC-link voltage of this operating point, None = rated.
         """
         h = np.atleast_1d(np.asarray(h, float))
         w = 2 * np.pi * p.F_GRID
         T = 1.0 / p.F_GRID
-        Vo = p.VDC / 2.0
+        Vo = (p.VDC_RATED if VDC is None else VDC) / 2.0
         hw = np.multiply.outer(h, np.ones(1)) * w                         # (H, 1)
         X = np.empty((3, h.size), complex)
         for k in range(3):
@@ -328,17 +337,18 @@ class Calculation_functions_class:
         return X[0] - X.mean(axis=0)
 
     @staticmethod
-    def switched_voltage(V_s_target, p):
+    def switched_voltage(V_s_target, p, VDC=None):
         """
         PWM edges whose switched voltage has exactly the fundamental V_s_target. The
         modulating phasor is corrected until the fundamental of the switched voltage matches
         (regular sampling alone shifts it slightly), as the current controller of the
         inverter would.                                                                   [Hol03]
         Returns dict: R, F, M_vec (corrected), M_ref (uncorrected), iterations,
-        fundamental error before correction [-].
+        fundamental error before correction [-]. VDC: DC-link voltage, None = rated.
         """
         CF = Calculation_functions_class
-        Vo = p.VDC / 2.0
+        VDC = p.VDC_RATED if VDC is None else VDC
+        Vo = VDC / 2.0
         M_ref = V_s_target / Vo
         M_lim = CF.modulation_limit(p.MODULATION)
         if abs(M_ref) > M_lim:
@@ -347,7 +357,7 @@ class Calculation_functions_class:
         M_vec, err0 = M_ref, None
         for it in range(1, p.FUND_ITER_MAX + 1):
             R, F = CF.pwm_edges(M_vec, p)
-            V1 = CF.phase_voltage_spectrum(R, F, [1], p)[0]
+            V1 = CF.phase_voltage_spectrum(R, F, [1], p, VDC)[0]
             err = V1 / V_s_target - 1.0
             if err0 is None:
                 err0 = abs(err)
@@ -362,17 +372,17 @@ class Calculation_functions_class:
         return {"R": R, "F": F, "M_vec": M_vec, "M_ref": M_ref, "iterations": it, "fund_error_initial": err0}
 
     @staticmethod
-    def render_switched_voltage(R, F, p):
+    def render_switched_voltage(R, F, p, VDC=None):
         """
         Switched phase-A voltage on the time grid of one grid period (SAMPLES_PER_PERIOD steps).
         Each step holds the average over the step, so the volt-seconds of every pulse are kept
         whatever the edge positions. Used to check the PWM (check_Vs_quality) and for figures.
-        Returns t [s], Vs [V].
+        Returns t [s], Vs [V]. VDC: DC-link voltage, None = rated.
         """
         N = int(p.SAMPLES_PER_PERIOD)
         dt = 1.0 / p.F_GRID / N
         bounds = np.arange(N + 1) * dt
-        Vo = p.VDC / 2.0
+        Vo = (p.VDC_RATED if VDC is None else VDC) / 2.0
         legs = []
         for k in range(3):
             dur = F[k] - R[k]
@@ -465,12 +475,14 @@ class Calculation_functions_class:
         return np.fft.irfft(Y, N)
 
     @staticmethod
-    def electrical_operating_point(P, Q, p, capacitor_rating=None, check_pwm=True):
+    def electrical_operating_point(P, Q, p, capacitor_rating=None, check_pwm=True, VG_LL=None, VDC=None):
         """
-        Periodic steady state of one operating point.
+        Periodic steady state of one operating point. VG_LL [V] (grid, line-to-line rms) and
+        VDC [V] of this point; None = rated.
 
         Returns dict:
           P, Q, C           operating point [W, var] and capacitance per phase [F]
+          VG_LL, VDC        voltages of the point [V]
           h                 orders 1 ... H_MAX_ELECTRICAL
           phasors           {signal: peak phasors at h} for V_s, I_L1, I_C, I_L2, V_node, V_C, V_L1, V_L2
           t, wave           one grid period, SAMPLES_PER_PERIOD samples; {signal: waveform}
@@ -480,21 +492,23 @@ class Calculation_functions_class:
         CF = Calculation_functions_class
         rating = p.CAPACITOR_RATING if capacitor_rating is None else capacitor_rating
         C = p.C_NOM * rating
-        ref = CF.reference_phasors(P, Q, p, C)
-        sw = CF.switched_voltage(ref["V_s"], p)
+        VG_LL = p.VG_LL_RATED if VG_LL is None else float(VG_LL)
+        VDC = p.VDC_RATED if VDC is None else float(VDC)
+        ref = CF.reference_phasors(P, Q, p, C, VG_LL / np.sqrt(3.0))
+        sw = CF.switched_voltage(ref["V_s"], p, VDC)
 
         h = np.arange(1, p.H_MAX_ELECTRICAL + 1)
-        Vs_h = CF.phase_voltage_spectrum(sw["R"], sw["F"], h, p)
+        Vs_h = CF.phase_voltage_spectrum(sw["R"], sw["F"], h, p, VDC)
         ph = CF.solve_harmonics(h, Vs_h, ref, p, C)
 
         N = int(p.SAMPLES_PER_PERIOD)
         t = np.arange(N) / (p.F_GRID * N)
         wave = {k: CF.harmonic_waveform(v, h, N) for k, v in ph.items() if k != "V_s"}
 
-        t_r, Vs_t = CF.render_switched_voltage(sw["R"], sw["F"], p)
+        t_r, Vs_t = CF.render_switched_voltage(sw["R"], sw["F"], p, VDC)
         Vs_check = CF.check_Vs_quality(t_r, Vs_t, ref["V_s"], p, raise_on_fail=True) if check_pwm else None
 
-        return {"P": P, "Q": Q, "C": C, "capacitor_rating": rating, "h": h, "phasors": ph,
+        return {"P": P, "Q": Q, "VG_LL": VG_LL, "VDC": VDC, "C": C, "capacitor_rating": rating, "h": h, "phasors": ph,
                 "t": t, "wave": wave, "M": abs(sw["M_vec"]), "M_ref": abs(sw["M_ref"]),
                 "pwm_iterations": sw["iterations"], "fund_error_initial": sw["fund_error_initial"],
                 "Vs_t": Vs_t, "Vs_check": Vs_check}
@@ -548,7 +562,8 @@ class Calculation_functions_class:
         out["I_L2 fundamental / I_rated [-]"] = out["I_L2 fundamental [A]"] / p.I_RATED_RMS
         I_C_rms = np.abs(op["phasors"]["I_C"]) / np.sqrt(2.0)
         out["P_R3, 3 phases [W]"] = 3 * p.R3 * np.sum(I_C_rms ** 2)
-        V_g = np.sqrt(2.0) * p.VG_PH
+        out["VG_LL [V]"], out["VDC [V]"] = op["VG_LL"], op["VDC"]
+        V_g = np.sqrt(2.0) * op["VG_LL"] / np.sqrt(3.0)
         S_check = 1.5 * V_g * np.conj(op["phasors"]["I_L2"][0])           # 3 (V/sqrt2)(I/sqrt2)*
         out["P check [W]"], out["Q check [var]"] = S_check.real, S_check.imag
         out.update(CF.current_distortion(np.abs(op["phasors"]["I_L2"]) / np.sqrt(2.0), h, p))

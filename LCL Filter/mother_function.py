@@ -5,13 +5,13 @@ Runs the LCL filter lifetime and reliability module of PEARL over one mission pr
 
     inputs and checks          Input_parameters_class, LCL design check, profile and numerics checks
     designs                    inductors L1 and L2, capacitor life law, rated reference of the inductors
-    operating points           samples with the same rounded P, Q, T_amb solved once; every P, Q
-                               solved electrically once, then every ambient of it thermally
+    operating points           samples with the same rounded P, Q, VG_LL, VDC, T_amb solved once; every
+                               P, Q, VG_LL, VDC solved electrically once, then every ambient of it thermally
     lifetime                   Miner's rule over the profile, per component (with and without harmonics)
     reliability                Monte Carlo over the whole profile, Weibull, groups and the whole filter
     results                    Results/<time stamp>/Dataframes (parquet) and Results/<time stamp>/Figures
 
-Call mother_function(P_in, Q_in, T_amb_in, seconds_per_sample) from another file (main.py).
+Call mother_function(P_in, Q_in, T_amb_in, seconds_per_sample, VG_LL_in, VDC_in) from another file (main.py).
 Physics in Calculation_functions.py, figures in Plotting_function.py, inputs in Input_parameters.py.
 """
 
@@ -54,7 +54,7 @@ def _electrical_row(e, p):
 
 def _evaluate_points(p, points, pq, designs, ref, kc, m):
     """
-    Every unique operating point. Each P, Q is solved electrically once (its waveforms are
+    Every unique operating point. Each P, Q, VG_LL, VDC is solved electrically once (its waveforms are
     dropped afterwards to keep the memory small), then each of its ambients thermally.
     Returns a DataFrame with one row per unique point.
     """
@@ -63,8 +63,8 @@ def _evaluate_points(p, points, pq, designs, ref, kc, m):
     groups = on.groupby("el_index").groups
     t0, n_el = time.time(), len(groups)
     for i, (k, idx) in enumerate(groups.items(), start=1):
-        P, Q = pq[k]
-        op = CF.electrical_operating_point(P, Q, p)
+        P, Q, VG, VDC = pq[k]
+        op = CF.electrical_operating_point(P, Q, p, VG_LL=VG, VDC=VDC)
         el = _electrical_row(CF.electrical_summary(op, p), p)
         for j in idx:
             T_amb = points.at[j, "T_amb [°C]"]
@@ -109,7 +109,7 @@ def _profile_frame(p, res, inverse):
     with np.errstate(divide="ignore"):
         df = pd.DataFrame({
             C["P"]: p.P, C["Q"]: p.Q, C["S"]: p.S, C["pf"]: p.PF, C["T_amb"]: p.T_AMB,
-            C["V_LL"]: np.full(p.PROFILE_SIZE, p.VG_LL),
+            C["V_LL"]: p.VG_LL, "VDC [V]": p.VDC,
             C["I_L1"]: r["el | I_L1 RMS [A]"].fillna(0.0), C["I_C"]: r["el | I_C RMS [A]"].fillna(0.0),
             C["I_L2"]: r["el | I_L2 RMS [A]"].fillna(0.0), C["V_C"]: r["el | V_C RMS [V]"].fillna(0.0),
             C["V_C_pk"]: r["el | V_C peak [V]"].fillna(0.0), C["M"]: r["el | M [-]"], C["TRD"]: r["el | TRD [%]"],
@@ -206,7 +206,7 @@ def _lifetime_and_reliability(p, res, kc, m):
     return pd.DataFrame(summary).T, lives, groups, b_lives
 
 
-def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, **overrides):
+def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None, VDC_in=None, **overrides):
     """
     LCL filter lifetime and reliability over one mission profile.
 
@@ -216,6 +216,8 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, **overrides):
     Q_in               [var] reactive power per sample, > 0 capacitive, < 0 inductive
     T_amb_in           [°C]  ambient temperature per sample, or one value for all
     seconds_per_sample [s]   duration of one sample
+    VG_LL_in           [V]   grid line-to-line voltage (rms) per sample, or one value; None = rated
+    VDC_in             [V]   DC-link voltage per sample, or one value; None = rated
     overrides                inputs of Input_parameters_class to replace for this run, e.g. S_OFF=10e3
 
     Returns
@@ -224,7 +226,7 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, **overrides):
     spectrum, MC lives) and the folders written.
     """
     t_start = time.time()
-    p = Input_parameters_class(P_in, Q_in, T_amb_in, seconds_per_sample)
+    p = Input_parameters_class(P_in, Q_in, T_amb_in, seconds_per_sample, VG_LL_in, VDC_in)
     _apply_overrides(p, overrides)
 
     # ----------------------------------------#
@@ -256,7 +258,7 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, **overrides):
     # ----------------------------------------#
     points, inverse, pq = CF.unique_operating_points(p)
     print(f"Unique operating points: {len(points)} ({(~points['off']).sum()} in operation, "
-          f"{points.loc[~points['off'], 'el_index'].nunique()} electrical P, Q to solve)")
+          f"{points.loc[~points['off'], 'el_index'].nunique()} electrical points (P, Q, VG_LL, VDC) to solve)")
     res = _evaluate_points(p, points, pq, designs, ref, kc, m)
     df_profile = _profile_frame(p, res, inverse)
     df_checks = _rating_checks(p, res)
@@ -277,7 +279,8 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, **overrides):
         last = points.loc[inverse[on[-1]]] if on.size else None
     df_wave, df_spec = (pd.DataFrame(), pd.DataFrame())
     if last is not None:
-        df_wave, df_spec = _last_cycle(p, CF.electrical_operating_point(*pq[int(last["el_index"])], p))
+        P, Q, VG, VDC = pq[int(last["el_index"])]
+        df_wave, df_spec = _last_cycle(p, CF.electrical_operating_point(P, Q, p, VG_LL=VG, VDC=VDC))
 
     # ----------------------------------------#
     # Save and plot

@@ -3,8 +3,8 @@ Input_parameters.py
 
 Every input of the LCL filter lifetime and reliability module of PEARL, in one place.
 The module evaluates a mission profile: the user gives the active power P, the
-reactive power Q and the ambient temperature for every sample, and each sample is
-treated as one operating point. Only quantities that follow directly from other inputs
+reactive power Q and the ambient temperature for every sample (optionally also the grid
+and DC-link voltages), and each sample is treated as one operating point. Only quantities that follow directly from other inputs
 (rated current, modulation index, sample counts) are derived here. The models are in
 Calculation_functions.py, the figures in Plotting_function.py, and mother_function.py
 runs the chain and writes the results to
@@ -66,13 +66,17 @@ import numpy as np
 
 class Input_parameters_class:
 
-    def __init__(self, P_in, Q_in, T_amb_in, seconds_per_sample=1.0):
+    def __init__(self, P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None, VDC_in=None):
         """
         P_in               [W]   active power per sample, array
         Q_in               [var] reactive power per sample, array (> 0 capacitive, < 0 inductive)
         T_amb_in           [°C]  ambient temperature per sample, array or one value for all samples
         seconds_per_sample [s]   duration that one sample represents (1 = per-second profile,
                                  3600 = hourly, 86400 = daily)
+        VG_LL_in           [V]   grid line-to-line voltage (rms) per sample, array or one value;
+                                 None = VG_LL_RATED for all samples
+        VDC_in             [V]   DC-link voltage per sample, array or one value;
+                                 None = VDC_RATED for all samples
         """
 
         # =====================================================================
@@ -91,9 +95,11 @@ class Input_parameters_class:
         # 2. Inverter and grid
         # =====================================================================
         self.S_RATED         = 1e6          # [VA]  rated apparent power of the inverter
-        self.VG_LL           = 400.0        # [V]   grid line-to-line voltage (rms) at the filter terminals
+        self.VG_LL_RATED     = 400.0        # [V]   rated grid line-to-line voltage (rms) at the filter terminals
         self.F_GRID          = 50.0         # [Hz]  grid frequency
-        self.VDC             = 800.0        # [V]   dc-link voltage, ideal and constant          [ASSUMED]
+        self.VDC_RATED       = 800.0        # [V]   rated DC-link voltage, ideal and constant within a sample [ASSUMED]
+                                            #       The filter and the inductors are designed at the rated voltages;
+                                            #       the profile voltages VG_LL, VDC are in section 4.
         self.FSW             = 5e3          # [Hz]  switching frequency
         self.N_PHASES        = 3            # [-]   three-phase, three-wire inverter
         self.MODULATION      = "spwm"       # [-]   three-phase sine PWM, no zero-sequence injection  [Hol03]
@@ -102,10 +108,10 @@ class Input_parameters_class:
         self.R_GRID          = 0.0          # [Ohm] series resistance of the grid behind L2               [ASSUMED]
 
         # Derived
-        self.VG_PH       = self.VG_LL / np.sqrt(3.0)                               # [V] phase voltage (rms), 230.9 V
-        self.I_RATED_RMS = self.S_RATED / (np.sqrt(3.0) * self.VG_LL)              # [A] rated current (rms), 1443.4 A  [60076-6] 9.4.1
+        self.VG_PH_RATED = self.VG_LL_RATED / np.sqrt(3.0)                         # [V] rated phase voltage (rms), 230.9 V
+        self.I_RATED_RMS = self.S_RATED / (np.sqrt(3.0) * self.VG_LL_RATED)        # [A] rated current (rms), 1443.4 A  [60076-6] 9.4.1
         self.I_RATED_PK  = np.sqrt(2.0) * self.I_RATED_RMS                         # [A] rated peak current, 2041.3 A
-        self.M_RATED     = 2.0 * np.sqrt(2.0) * self.VG_LL / (np.sqrt(3.0) * self.VDC)   # [-] 0.816, peak phase voltage / (Vdc/2) [Hol03]
+        self.M_RATED     = 2.0 * np.sqrt(2.0) * self.VG_PH_RATED / self.VDC_RATED  # [-] 0.816, peak phase voltage / (Vdc/2) [Hol03]
         self.MF          = self.FSW / self.F_GRID                                  # [-] frequency modulation ratio, 100
 
         # =====================================================================
@@ -155,9 +161,19 @@ class Input_parameters_class:
         self.P = np.atleast_1d(np.asarray(P_in, dtype=float))          # [W]
         self.Q = np.atleast_1d(np.asarray(Q_in, dtype=float))          # [var] > 0 capacitive, < 0 inductive
         self.PROFILE_SIZE = self.P.size                                # [-] number of samples
-        self.T_AMB = np.broadcast_to(np.asarray(T_amb_in, dtype=float),
-                                     (self.PROFILE_SIZE,)).copy()      # [°C] cooling air around inductors and
-                                                                       #      capacitors per sample
+        n = (self.PROFILE_SIZE,)
+        for name, arr in (("Q_in", self.Q), ("T_amb_in", T_amb_in), ("VG_LL_in", VG_LL_in), ("VDC_in", VDC_in)):
+            size = np.size(arr) if arr is not None else 1
+            if size not in (1, self.PROFILE_SIZE):
+                raise ValueError(f"{name} has {size} samples, P_in has {self.PROFILE_SIZE}; "
+                                 f"give one value or one per sample")
+        self.T_AMB = np.broadcast_to(np.asarray(T_amb_in, dtype=float), n).copy()   # [°C] cooling air around inductors
+                                                                                     #      and capacitors per sample
+        self.VG_LL = np.broadcast_to(np.asarray(self.VG_LL_RATED if VG_LL_in is None else VG_LL_in,
+                                                dtype=float), n).copy()             # [V] grid voltage (rms, line) per sample
+        self.VDC   = np.broadcast_to(np.asarray(self.VDC_RATED if VDC_in is None else VDC_in,
+                                                dtype=float), n).copy()             # [V] DC-link voltage per sample
+        self.VG_PH = self.VG_LL / np.sqrt(3.0)                                       # [V] grid phase voltage (rms) per sample
         self.SECONDS_PER_SAMPLE = float(seconds_per_sample)            # [s] duration of one sample
         self.S_OFF = 0.0                     # [VA] samples with S below S_OFF are taken as inverter off (disconnected):
                                              #      no losses, components at ambient. 0 = every sample in operation [ASSUMED]
@@ -168,7 +184,7 @@ class Input_parameters_class:
             self.PF = np.where(self.S > 0, np.abs(self.P) / self.S, 1.0)   # [-] power factor magnitude
         self.PROFILE_HOURS = self.PROFILE_SIZE * self.SECONDS_PER_SAMPLE / 3600.0   # [h] length of the profile
 
-        # Rated point: rated apparent power at unity power factor and T_AMB_DESIGN (section 6).
+        # Rated point: rated apparent power at unity power factor, rated voltages and T_AMB_DESIGN (section 6).
         # The inductors are designed so that their hot spot reaches the rated hot spot here
         # (section 7e).                                                               [C96] 6.1
         self.RATED_POINT = {"P": self.S_RATED, "Q": 0.0}
@@ -186,6 +202,7 @@ class Input_parameters_class:
         self.P_ROUND     = 100.0             # [W]   rounding step of P for the cache
         self.Q_ROUND     = 100.0             # [var] rounding step of Q for the cache
         self.T_AMB_ROUND = 0.1               # [K]   rounding step of T_AMB for the cache
+        self.V_ROUND     = 0.1               # [V]   rounding step of VG_LL and VDC for the cache
         self.H_MAX_COMPONENTS   = 300        # [-]  highest order in the component losses (15 kHz)
         self.H_MAX_ELECTRICAL   = 2000       # [-]  highest order in the electrical quantities (100 kHz)
 
