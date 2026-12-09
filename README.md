@@ -124,6 +124,22 @@ and results.
 
 ---
 
+---
+
+## 📖 Documentation
+
+Each module has its own documentation, which explains its models, equations, inputs, assumptions and results
+in detail. Read it before changing a module's input file or adapting it to another component.
+
+| Module | Documentation | Covers |
+|---|---|---|
+| DC-link capacitor | [DC Link Capacitor.pdf](DC%20Link%20Capacitor/docs/DC%20Link%20Capacitor.pdf) | ripple current, hot-spot temperature, lifetime model, Monte Carlo reliability of the bank |
+| IGBT and diode | [IGBT and Diode power module.pdf](IGBT%20and%20Diode/docs/IGBT%20and%20Diode%20power%20module.pdf) | losses, thermal network, power-cycling lifetime models, Monte Carlo reliability of the switches |
+| LCL filter | [LCL Filter.pdf](LCL%20Filter/docs/LCL%20Filter.pdf) | filter design, inductor and capacitor losses, insulation and capacitor ageing, reliability of the filter |
+
+The input files (`Input_parameters.py`) also document every value next to its source.
+
+
 ## 📁 Results
 
 Every inverter run writes one folder named after its start time:

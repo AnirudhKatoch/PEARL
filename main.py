@@ -45,10 +45,10 @@ RUN_LCL     = True
 # Folder of every module under D:\PEARL
 FOLDERS = {"DC-link capacitor": "DC Link Capacitor",
            "IGBT and Diode":    "IGBT and Diode",
-           "LCL filter":        "LCL filter"}
+           "LCL filter":        "LCL Filter"}
 
 S_RATED            = 1e6     # [VA] must match the Input_parameters of the modules
-PF                 = 0     # [-]  power factor, constant over the profile, 0 ... 1
+PF                 = 1     # [-]  power factor, constant over the profile, 0 ... 1
 PF_MODE            = "inductive"   # "inductive" (Q < 0, absorbed) or "capacitive" (Q > 0, injected); no effect at PF = 1
 T_AMB              = 25.0    # [°C] ambient temperature, constant over the profile (40 °C = design ambient)
 VDC                = 800.0   # [V]  DC-link voltage
