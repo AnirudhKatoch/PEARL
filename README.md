@@ -43,7 +43,7 @@ Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime E
 **DC-link capacitor module**  
 Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime Assessment of DC-Link
 Capacitors in Grid-Connected Converters.* IEEE PES ISGT Europe 2026, Budapest, Hungary.
-Preprint, Zenodo. https://doi.org/10.5281/zenodo.22672994
+Preprint, Zenodo. https://doi.org/10.5281/zenodo.25008304
 
 **LCL filter module**  
 Citation will be added upon publication.
