@@ -1,12 +1,8 @@
-Copyright (c) 2025 Anirudh Katoch
-All rights reserved.
+PEARL: Power Electronics Age and Reliability
+Copyright 2025-2026 Anirudh Katoch, Technical University of Munich
 
-This project and its contents are the intellectual property of Anirudh Katoch,
-PhD candidate at the Technical University of Munich (TUM),
-under Professor Hamacher in the CoSES team, Chair of Renewable and Sustainable Energy Systems (ENS).
+This product includes software developed by Anirudh Katoch at the Technical University of Munich.
 
-Unauthorized use, reproduction, distribution, or modification of this code, in whole or in part,
-is strictly prohibited without prior written permission from the author.
-
-For permissions or collaborations, please contact:
-anirudh.katoch@mytum.de
+If you use PEARL or any part of it in published work, please cite the paper(s) describing the
+module(s) you used. The references are listed in README.md and CITATION.cff:
+https://github.com/AnirudhKatoch/PEARL

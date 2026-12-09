@@ -11,7 +11,6 @@ reliability evaluation.
 
 ---
 
-
 ## 👤 Author
 
 **Anirudh Katoch**<br>
@@ -27,25 +26,26 @@ Supervisor: Prof. Dr. Thomas Hamacher<br>
 
 ## 🗂️ Structure
 
-PEARL consists of three component modules and an inverter level that combines them. Each module runs on its own
-or as part of the inverter.
+PEARL consists of independent component modules and an inverter level that combines them. Each module can be
+run on its own or as part of the inverter, and every module can be adapted to other components, ratings and
+lifetime models through its own input file.
 
 ```
 PEARL/
-├── main.py                    run the whole inverter (all three modules on one mission profile)
+├── main.py                    runs the inverter: all selected modules on one mission profile
 ├── Inverter_functions.py      combines the modules into the reliability of the inverter
 ├── requirements.txt
 ├── README.md
-├── DC Link Capacitor/         module: DC-link capacitor bank (8 cans)
-│   ├── main.py                run this module on its own
-│   ├── Input_parameters.py    every input of the module
+├── DC Link Capacitor/         module: DC-link capacitor bank
+│   ├── main.py                runs this module on its own
+│   ├── Input_parameters.py    every input of the module (component data, models, settings)
 │   ├── Calculation_functions.py
 │   ├── Plotting_function.py
 │   ├── mother_function.py
 │   └── doc/                   documentation of the module
-├── IGBT and Diode/            module: power modules (6 switches, IGBT + diode)
+├── IGBT and Diode/            module: power semiconductors (IGBT and diode)
 │   └── ...                    same files as above
-└── LCL filter/                module: LCL filter (3 L1, 6 capacitor cans, 3 L2)
+└── LCL filter/                module: LCL filter (inductors and capacitors)
     └── ...                    same files as above
 ```
 
@@ -66,33 +66,46 @@ python -m pip install -r requirements.txt
 
 ## ▶️ Running the inverter
 
-The inverter run evaluates all three modules on the same mission profile and combines their 26 components
-into one series system.
+The inverter run evaluates the selected modules on the same mission profile and combines all their units
+(capacitor cans, switches, inductors) into one series system. It returns the life of every component by
+Miner's rule, the Monte Carlo B_x life of every component group and of the whole inverter, and the share of
+each group in the inverter failures.
 
 ```
 cd PEARL
 python main.py
 ```
 
-The inputs are set at the top of `main.py`:
+The inputs at the top of `main.py` are:
 
-| Setting              | Meaning                                                                   | Default       |
-|----------------------|---------------------------------------------------------------------------|---------------|
-| `RUN`                | mission profile: `"rated_day"` (24 h at rated power) or `"pv_day"` (one-day PV example) | `"rated_day"` |
-| `RUN_DC_LINK`        | include the DC-link capacitor module (`True` / `False`)                   | `True`        |
-| `RUN_IGBT`           | include the IGBT and diode module                                         | `True`        |
-| `RUN_LCL`            | include the LCL filter module                                             | `True`        |
-| `S_RATED`            | rated apparent power [VA]                                                 | `1e6`         |
-| `PF`                 | power factor, constant over the profile, 0 to 1                           | `1.0`         |
-| `PF_MODE`            | `"inductive"` (Q absorbed) or `"capacitive"` (Q injected)                 | `"inductive"` |
-| `T_AMB`              | ambient temperature [°C], constant over the profile                      | `40.0`        |
-| `VDC`                | DC-link voltage [V]                                                       | `800.0`       |
-| `VG_LL`              | grid line-to-line voltage, rms [V]                                        | `400.0`       |
-| `SECONDS_PER_SAMPLE` | duration of one sample of the profile [s]                                 | `60.0`        |
+| Setting              | Meaning                                                                      |
+|----------------------|------------------------------------------------------------------------------|
+| `RUN`                | mission profile to evaluate (see below)                                      |
+| `RUN_DC_LINK`        | include the DC-link capacitor module (`True` / `False`)                      |
+| `RUN_IGBT`           | include the IGBT and diode module (`True` / `False`)                         |
+| `RUN_LCL`            | include the LCL filter module (`True` / `False`)                             |
+| `S_RATED`            | rated apparent power of the inverter [VA]                                    |
+| `PF`, `PF_MODE`      | power factor (0 to 1) and its sign, `"inductive"` (Q absorbed) or `"capacitive"` (Q injected) |
+| `T_AMB`              | ambient temperature [°C]                                                     |
+| `VDC`                | DC-link voltage [V]                                                          |
+| `VG_LL`              | grid line-to-line voltage, rms [V]                                           |
+| `SECONDS_PER_SAMPLE` | duration of one sample of the profile [s]                                    |
+| `OVERRIDES`          | inputs of a module replaced for this run only, e.g. the Monte Carlo seed     |
 
-Active and reactive power follow from the apparent power of the profile, P = S·PF and Q = ∓S·√(1 − PF²).
-A module set to `False` is not run and its components are left out of the inverter. Every other input
-(component data, lifetime models, Monte Carlo settings) is in the `Input_parameters.py` of each module.
+A module set to `False` is not run and its units are left out of the inverter. The rated values in `main.py`
+must match those in the `Input_parameters.py` of every module; the run stops with a message if they differ.
+
+**Mission profiles.** A profile is a series of apparent power values S, one per sample, of any length and
+resolution (seconds to hours, one day to many years). Active and reactive power follow as P = S·PF and
+Q = ∓S·√(1 − PF²). Two example profiles are included, `"rated_day"` (constant rated power) and `"pv_day"`
+(an illustrative PV day). To evaluate your own data, add a function to `main.py` that returns your profile,
+or pass your own P and Q series to `run_inverter` directly. The modules also accept a time series for the
+ambient temperature and both voltages.
+
+**Components and models.** Everything that describes the hardware and the physics is set in the
+`Input_parameters.py` of each module: datasheet values, number of units, thermal network, lifetime model,
+design life, Monte Carlo settings and the B_x percentile. Replacing these values evaluates another converter
+with the same workflow.
 
 ---
 
@@ -105,9 +118,9 @@ cd "PEARL/IGBT and Diode"
 python main.py
 ```
 
-`RUN` at the top of each module's `main.py` selects `"rated_day"`, `"pv_day"` or `"pf_sweep"` (21 constant
-operating points from pf 1 to pf 0, inductive and capacitive). The documentation in each module's `doc/` folder
-describes its models, inputs and results.
+`RUN` at the top of each module's `main.py` selects the example profile, for instance a single day or a
+sweep of the power factor. The documentation in each module's `doc/` folder describes its models, inputs
+and results.
 
 ---
 
@@ -118,8 +131,8 @@ Every inverter run writes one folder named after its start time:
 ```
 Results/<dd.mm.yyyy_hh.mm.ss>/
 ├── Inverter/
-│   ├── Dataframes/            df_1_inverter, df_2_groups, df_3_MC_lives, df_4_rating_checks, df_5_module_inputs
-│   └── Figures/               Fig_01_unreliability, Fig_02_B10, Fig_03_failure_share, Fig_04_life_Miner
+│   ├── Dataframes/            inverter, component groups, Monte Carlo lives, rating checks, module inputs
+│   └── Figures/               unreliability, B_x lives, failure share, life by Miner's rule
 ├── DC Link Capacitor/         results of the module, as when it runs on its own
 ├── IGBT and Diode/
 └── LCL filter/
@@ -130,9 +143,20 @@ own folder.
 
 ---
 
+## 🔬 Case study
+
+The input files shipped with PEARL describe one example: a 1 MVA, 400 V three-phase two-level grid-connected
+inverter with an 800 V DC link and an LCL filter, with every component designed for a life of 20 years at
+rated power, unity power factor and 40 °C ambient. This configuration reproduces the results of the papers
+below. It is a starting point, not a limitation: any rating, component or lifetime model can be set in the
+input files.
+
+---
+
 ## 📚 How to Cite
 
-If you use PEARL in your research, please cite the paper(s) describing the module(s) you used.
+PEARL is released under the Apache License 2.0 (see `LICENSE` and `NOTICE`). You are free to use, modify
+and share it. If PEARL contributes to published work, please cite the paper(s) of the module(s) you used.
 
 **IGBT–diode module**<br>
 Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime Estimation of IGBT–Diode Power Modules: A Module in PEARL.* 2026 10th International Conference on Power Energy Systems and Applications (ICoPESA), pp. 1–6. https://doi.org/10.1109/ICoPESA70850.2026.11754905
