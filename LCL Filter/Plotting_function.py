@@ -16,6 +16,8 @@ Figures
     Fig_07_unreliability             unreliability of the L1 group, the L2 group, the capacitor
                                      bank and the whole filter over the years
     Fig_08_B10                       B10 of the L1 group, the capacitor bank, the L2 group and the filter
+    Fig_09_life_Miner                life from Miner's rule of one L1, one can, one L2 and the filter,
+                                     with the design life
 
 Time axis of the profile figures: the unit follows the length of the profile (seconds,
 minutes, hours, days, months, years). Each sample holds for SECONDS_PER_SAMPLE, so profiles
@@ -448,6 +450,52 @@ class Plotting_functions_class:
         ax.set_ylim(0, 1.15 * top)
         ax.grid(axis="x", visible=False)
         return PF._save(fig, fig_dir, "Fig_08_B10", p)
+
+    @staticmethod
+    def plot_miner_life(miner_lives, p, fig_dir):
+        """
+        Life from Miner's rule with the nominal parameters (no Monte Carlo), one bar each, the value on
+        top: one L1, one can, one L2, and the filter, which fails with the shortest-lived unit (every unit
+        of a kind carries the same stress). The dashed line is the design life LIFE_DESIGN_YEARS.
+        Logarithmic axis when the values span more than a factor 20.
+        miner_lives: {"L1": years, "C": years, "L2": years}.
+        """
+        PF = Plotting_functions_class
+        keys = [k for k in ("L1", "C", "L2") if k in miner_lives] + ["Filter"]
+        life = dict(miner_lives)
+        life["Filter"] = min(miner_lives[k] for k in keys[:-1])
+        labels = {"L1": "One L1", "C": "One can", "L2": "One L2", "Filter": "Filter\n(all units)"}
+        colors = {"L1": p.COLOR_L1, "C": p.COLOR_C, "L2": p.COLOR_L2, "Filter": p.COLOR_FILTER}
+        vals = np.array([life[k] for k in keys], float)
+        ok = np.isfinite(vals) & (vals > 0)
+        ref = getattr(p, "LIFE_DESIGN_YEARS", np.nan)
+        span = np.r_[vals[ok], ref] if np.isfinite(ref) else vals[ok]
+        top, low = (span.max(), span.min()) if span.size else (1.0, 1.0)
+        log = top / low > 20.0
+        base = 10 ** np.floor(np.log10(low)) if log else 0.0
+
+        fig, ax = plt.subplots(figsize=(p.FIG_WIDTH, 4.8))
+        xpos = np.arange(len(keys))
+        bars = ax.bar(xpos, np.where(ok, vals, base), width=0.6, color=[colors[k] for k in keys])
+        for b, v, good in zip(bars, vals, ok):
+            txt = (f"{v:,.0f}" if v >= 1000 else f"{v:.3g}") if good else "no damage"
+            ax.annotate(txt, xy=(b.get_x() + b.get_width() / 2, v if good else base),
+                        xytext=(0, 3), textcoords="offset points", ha="center", va="bottom")
+        if np.isfinite(ref):
+            ax.axhline(ref, color="black", linestyle="--", linewidth=1.0, label=f"design life {ref:g} years")
+            ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        ax.set_xticks(xpos)
+        ax.set_xticklabels([labels[k] for k in keys])
+        ax.set_ylabel("Life, Miner's rule [years]")
+        if log:
+            ax.set_yscale("log")
+            ax.set_ylim(base, 10 ** (np.log10(top) + 0.08 * np.log10(top / base) + 0.3))
+            ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+            ax.yaxis.set_minor_formatter(NullFormatter())
+        else:
+            ax.set_ylim(0, 1.2 * top)
+        ax.grid(axis="x", visible=False)
+        return PF._save(fig, fig_dir, "Fig_09_life_Miner", p)
 
     # =====================================================================
     # 5. All figures

@@ -24,6 +24,9 @@ The lifetimes of the samples are combined with Miner's rule.
 Sign convention (as in the DC-link capacitor module of PEARL):
     Q > 0 capacitive (Q injected), Q < 0 inductive (Q absorbed).
 Temperatures are in °C, lifetimes in hours unless the name says years.
+Values marked [20-YEAR DESIGN] set the design point used in every module of PEARL: at 1 MVA, unity
+power factor, rated voltages and T_AMB_DESIGN = 40 °C in continuous operation, every component
+(one L1, one L2, one can) lives LIFE_DESIGN_YEARS = 20 years (sections 7e and 8).
 
 Sources
     [Han19]    Y. Han et al., "Modeling and stability analysis of LCL-type grid-connected inverters:
@@ -223,8 +226,10 @@ class Input_parameters_class:
         # 6. Design ambient
         # =====================================================================
         # The ambient of every sample is T_AMB (section 4).
-        self.T_AMB_DESIGN = 40.0     # [°C] cooling air at which the rated point reaches the rated hot spot;
-                                     #      the maximum permitted by [60076-1] 4.2               [ASSUMED]
+        self.T_AMB_DESIGN = 40.0     # [°C] cooling air at which the rated point reaches the design hot spot;
+                                     #      the maximum permitted by [60076-1] 4.2               [20-YEAR DESIGN]
+        self.LIFE_DESIGN_YEARS = 20.0   # [years] life of one L1, one L2 and one can at the rated point and
+                                        #         T_AMB_DESIGN, continuous operation           [20-YEAR DESIGN]
 
         # =====================================================================
         # 7. Inductors L1 and L2
@@ -272,7 +277,12 @@ class Input_parameters_class:
 
         # 7e. Hot spot (loading guide of dry-type transformers, applied by analogy)
         self.INS_CLASS      = 180.0                         # [°C] thermal class of the insulation system  [60085], [ASSUMED]
-        self.THETA_HS_RATED = self.INS_CLASS - 10.0         # [°C] rated hot spot, 170 °C                  [C96] 6.1
+        self.THETA_HS_RATED = self.INS_CLASS - 10.0         # [°C] rated hot spot, 170 °C, with the normal life
+                                                            #      LIFE_NORMAL_H (section 7g)              [C96] 6.1
+        # [20-YEAR DESIGN] The inductors are designed for the hot spot at which the ageing law of
+        # section 7g gives LIFE_DESIGN_YEARS, not for THETA_HS_RATED: 175 200 h (20 years) instead of
+        # 180 000 h (20.55 years) is reached at 170.39 °C, 0.39 K above the rated hot spot and 9.6 K
+        # below the class. The design hot spot is derived in Calculation_functions.inductor_constants.
         self.M_EXP          = 0.8                           # [-]  hot-spot rise ~ loss^0.8, natural air   [C96] Eq. (2), [60076-11] 14.3.2
         self.W_CORE         = 1.0                           # [-]  weight of the core loss in the winding hot spot [ASSUMED]
         self.HS_ITER_TOL    = 1e-4                          # [K]  convergence of the hot-spot / resistance iteration
@@ -291,18 +301,37 @@ class Input_parameters_class:
         # 8. Capacitor bank
         # =====================================================================
         # Metallized polypropylene, self-healing AC capacitor; end of life |dC/C| = 3 %   [IEC61071], [B3237X] p.3
-        self.CAN_NAME     = "TDK B32373A2407J050"
+        #
+        # [20-YEAR DESIGN] Why the datasheet values are changed:
+        #   With the datasheet values, a can at the rated point (1 MVA, pf 1, 40 °C) carries 56.8 A at
+        #   0.93 V_RMS_R, reaches a hot spot of only 62.1 °C and lasts about 111 years. The voltage is set
+        #   by the grid and the filter, so the temperature is the only lever left. As in the DC-link module,
+        #   R_s and R_th are both multiplied by the calibration factor K_CAL (hot-spot rise x about K_CAL^2;
+        #   the dielectric loss tan d0 stays at its datasheet value). K_CAL = 1.50815 gives a hot spot of
+        #   85.0 °C, the largest hot spot of the datasheet, and a life of 20.0 years by the datasheet
+        #   lifetime curves: at 0.93 V_RMS_R the can reaches 20 years only at its temperature limit.
+        #   The current rating follows from the datasheet's own thermal rule with the calibrated R_s and
+        #   R_th: I_max = I_MAX_DATASHEET / K_CAL = 39.8 A, so the 56.8 A of the rated point exceed the
+        #   rating of this virtual can (flagged by the rating checks). This is the price of a 20-year film
+        #   capacitor at a voltage the design cannot change. K_CAL = 1.0 returns to the real capacitor.
+        self.K_CAL        = 1.50815      # [-]   calibration factor on R_s and R_th                [20-YEAR DESIGN]
+                                         #       datasheet: 1.0
+        self.CAN_NAME     = "Virtual can for a 20-year life, derived from TDK B32373A2407J050"   # datasheet: "TDK B32373A2407J050"
         self.N_PARALLEL   = 2            # [-]   cans in parallel per phase
         self.C_CAN_R      = 400e-6       # [F]   rated capacitance                                 [B3237X] p.16
         self.C_CAN_TOL    = 0.05         # [-]   capacitance tolerance (J = +/-5 %)                [B3237X] p.15
         self.V_RMS_R      = 250.0        # [V]   rated rms voltage, continuous sinusoidal          [B3237X] p.3
         self.V_N          = 350.0        # [V]   rated AC voltage = largest recurrent peak         [B3237X] p.24, [IEC61071] 3.17
-        self.I_MAX        = 60.0         # [A]   largest continuous rms current                    [B3237X] p.16, [IEC61071] 3.23
+        self.I_MAX_DATASHEET = 60.0      # [A]   largest continuous rms current                    [B3237X] p.16, [IEC61071] 3.23
+        self.I_MAX        = self.I_MAX_DATASHEET / self.K_CAL   # [A] 39.8 A, rating of the virtual can [20-YEAR DESIGN]
         self.T_HS_MAX     = 85.0         # [°C]  largest hot spot                                  [B3237X] p.3
         self.T_AMB_MAX    = 70.0         # [°C]  largest operating ambient                         [B3237X] p.3
         self.K_B          = 8.617333e-5  # [eV/K] Boltzmann constant
-        self.RS_20        = 1.5e-3       # [Ohm] series resistance at 20 °C. Not in [B3237X]; value of the
+        self.RS_20_DATASHEET = 1.5e-3    # [Ohm] series resistance at 20 °C. Not in [B3237X]; value of the
                                          #       same rating B32362A2407J050 (400 uF, 250 V)       [B3236] p.10
+        self.RS_20        = self.K_CAL * self.RS_20_DATASHEET   # [Ohm] 2.26 mOhm, virtual can  [20-YEAR DESIGN]
+        # R_th follows from I_MAX and R_s (Calculation_functions.capacitor_thermal_resistance):
+        #   2.22 K/W for the datasheet can, K_CAL x 2.22 = 3.35 K/W for the virtual can
         self.RS_FACTOR_HS = 1.25         # [-]   R_s at the largest hot spot = 1.25 R_s(20 °C)     [B3237X] p.29
         self.T_RS_REF     = 20.0         # [°C]  temperature of RS_20
         self.TAN_D        = 1.0e-3       # [-]   tan delta at 100 Hz, upper limit                  [B3237X] p.3

@@ -303,11 +303,18 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
         if groups:
             PF.plot_unreliability(groups, b_lives, p, fig_dir, samples=lives)
             PF.plot_b10_bar(groups, b_lives, p, fig_dir)
+        PF.plot_miner_life({n: float(df_life.at[n, "Life, Miner [years]"]) for n in COMPONENTS}, p, fig_dir)
 
     # ----------------------------------------#
     # Summary
     # ----------------------------------------#
     bx = f"B{p.B_PERCENT:g}"
+    rC = CF.assess_capacitor(op_rated, m, p.T_AMB_DESIGN, p)
+    print(f"\nRated point ({p.S_RATED / 1e6:g} MVA, pf 1, {p.T_AMB_DESIGN:g} °C, design life {p.LIFE_DESIGN_YEARS:g} years): "
+          f"L1, L2 hot spot {kc['theta_hs_design']:.2f} °C, "
+          f"life {CF.inductor_life_hours(kc['theta_hs_design'], kc) / p.HOURS_PER_YEAR:.4g} years; "
+          f"can {rC['I per can [A]']:.1f} A, hot spot {rC['T_hs [°C]']:.2f} °C, "
+          f"life {rC['Life to 3 % [h]'] / p.HOURS_PER_YEAR:.4g} years (K_CAL {p.K_CAL:g})")
     cols = [c for c in ("Life, Miner [years]", "Life lost to harmonics [%]", "Life consumed per profile [%]",
                         "MC beta [-]", f"MC {bx} group [years]") if c in df_life.columns]
     print("\nLifetime and reliability (groups: 3 L1, 6 cans, 3 L2 in series; Filter: all 12)")

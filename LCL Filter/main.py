@@ -14,6 +14,11 @@ own Results/<time stamp> folder. The main results of all scenarios are collected
 Results/pf_sweep_<time stamp>.parquet, for the comparison figure.
 
 The example one-day PV profile is kept below (example_pv_day) and runs with RUN = "pv_day".
+
+RUN = "rated_day": one day at the rated point, constant over 24 h, one sample per minute:
+    S = S_RATED (1 pu), pf = 1 (P = S_RATED, Q = 0), T_amb = T_AMB_RATED_DAY (40 °C, the design ambient
+    T_AMB_DESIGN), rated grid and DC-link voltage. One L1, one L2 and one can are designed for a life
+    of 20 years at this point (Input_parameters, [20-YEAR DESIGN]).
 """
 
 import os
@@ -25,13 +30,15 @@ import pandas as pd
 from mother_function import mother_function
 
 
-RUN                = "pv_day"  # "pf_sweep" (21 scenarios) or "pv_day" (one-day example)
+RUN                = "rated_day" # "pf_sweep" (21 scenarios), "pv_day" (one-day example) or "rated_day" (24 h at 1 pu, pf 1)
 
 S_RATED            = 1e6         # [VA] must match Input_parameters
 T_AMB              = 40.0        # [°C] ambient of the sweep
 HOURS              = 1.0         # [h]  length of each scenario
 SECONDS_PER_SAMPLE = 60.0        # [s]  one sample per minute
 PF_STEP            = 0.1         # [-]
+T_AMB_RATED_DAY    = 25.0        # [°C] ambient of the rated day (the design ambient T_AMB_DESIGN)
+HOURS_RATED_DAY    = 24.0        # [h]  length of the rated day
 
 
 # =====================================================================
@@ -52,10 +59,13 @@ def pf_sweep_scenarios():
     return out
 
 
-def constant_profile(P, Q):
-    """Constant one-scenario profile: P, Q, T_amb arrays of HOURS at SECONDS_PER_SAMPLE."""
-    n = int(round(HOURS * 3600 / SECONDS_PER_SAMPLE))
-    return np.full(n, P), np.full(n, Q), np.full(n, T_AMB)
+def constant_profile(P, Q, hours=None, t_amb=None):
+    """Constant profile: P, Q, T_amb arrays of `hours` (default HOURS) at SECONDS_PER_SAMPLE, ambient t_amb
+    (default T_AMB)."""
+    hours = HOURS if hours is None else hours
+    t_amb = T_AMB if t_amb is None else t_amb
+    n = int(round(hours * 3600 / SECONDS_PER_SAMPLE))
+    return np.full(n, P), np.full(n, Q), np.full(n, t_amb)
 
 
 def scenario_summary(sc, res):
@@ -104,6 +114,18 @@ def run_pf_sweep():
 
 
 # =====================================================================
+# One day at the rated point
+# =====================================================================
+
+def run_rated_day():
+    """24 h at S = S_RATED, pf = 1 (Q = 0), T_amb = T_AMB_RATED_DAY, rated voltages, one sample per minute."""
+    P, Q, T = constant_profile(S_RATED, 0.0, hours=HOURS_RATED_DAY, t_amb=T_AMB_RATED_DAY)
+    print(f"Rated day: {HOURS_RATED_DAY:g} h at S = {S_RATED / 1e6:g} MVA, pf 1, T_amb = {T_AMB_RATED_DAY:g} °C, "
+          f"{len(P)} samples of {SECONDS_PER_SAMPLE:g} s")
+    return mother_function(P, Q, T, SECONDS_PER_SAMPLE)
+
+
+# =====================================================================
 # One-day PV example (illustrative, made-up data)
 # =====================================================================
 
@@ -140,5 +162,7 @@ if __name__ == "__main__":
     elif RUN == "pv_day":
         P, Q, T_amb, dt = example_pv_day()
         results = mother_function(P, Q, T_amb, dt, S_OFF=0.01 * S_RATED)
+    elif RUN == "rated_day":
+        results = run_rated_day()
     else:
-        raise ValueError("RUN must be 'pf_sweep' or 'pv_day'.")
+        raise ValueError("RUN must be 'pf_sweep', 'pv_day' or 'rated_day'.")

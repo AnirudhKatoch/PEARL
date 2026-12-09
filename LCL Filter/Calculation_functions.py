@@ -640,7 +640,10 @@ class Calculation_functions_class:
         Constants used at every operating point:
           k_i of the iGSE:  k / ((2 pi)^(alpha-1) int_0^2pi |cos t|^alpha 2^(beta-alpha) dt)    [iGSE] Eq. (10)
           ageing law t = a exp(b / T): 180 000 h at the rated hot spot, halved HALVING_K above  [C96] 6.4
-          rated hot-spot rise over the design ambient                                        [C96] 6.1
+          design hot spot: the hot spot at which this law gives LIFE_DESIGN_YEARS,
+              theta_design = b / (ln(LIFE_DESIGN_YEARS x 8760 h) - ln a)                   [20-YEAR DESIGN]
+          design hot-spot rise over the design ambient: the inductor reaches theta_design at the
+          rated point and T_AMB_DESIGN                                                       [C96] 6.1
         """
         th = np.linspace(0.0, 2.0 * np.pi, 200000, endpoint=False)
         integral = 2.0 * np.pi * np.mean(np.abs(np.cos(th)) ** p.A_STEIN) * 2.0 ** (p.B_STEIN - p.A_STEIN)
@@ -648,8 +651,9 @@ class Calculation_functions_class:
         T1 = p.THETA_HS_RATED + 273.15
         b = np.log(2.0) / (1.0 / T1 - 1.0 / (T1 + p.HALVING_K))
         ln_a = np.log(p.LIFE_NORMAL_H) - b / T1
+        theta_design = b / (np.log(p.LIFE_DESIGN_YEARS * p.HOURS_PER_YEAR) - ln_a) - 273.15
         return {"ki": ki, "ln_a": ln_a, "b": b, "Ea_equiv_eV": b * p.K_B,
-                "dT_hs_rated": p.THETA_HS_RATED - p.T_AMB_DESIGN}
+                "theta_hs_design": theta_design, "dT_hs_rated": theta_design - p.T_AMB_DESIGN}
 
     # =====================================================================
     # 5. Inductors: winding loss                                          [Sul], [NS]
@@ -798,16 +802,16 @@ class Calculation_functions_class:
     @staticmethod
     def inductor_rated_reference(op_rated, designs, kc, p):
         """
-        Losses at the rated point (S_RATED, pf 1, nominal C), with the winding at the rated hot
-        spot. They fix the rated hot-spot rise: the inductor is designed to reach THETA_HS_RATED
-        there at T_AMB_DESIGN.                                                 [C96] 6.1; [60076-6] 9.4.2
+        Losses at the rated point (S_RATED, pf 1, nominal C), with the winding at the design hot
+        spot. They fix the rated hot-spot rise: the inductor is designed to reach the design hot spot
+        (inductor_constants, LIFE_DESIGN_YEARS) there at T_AMB_DESIGN.        [C96] 6.1; [60076-6] 9.4.2
         Also the heat transfer coefficient the core surface would need, as a plausibility value.
         """
         CF = Calculation_functions_class
         ref = {}
         for name, d in designs.items():
             lo = CF.inductor_losses(op_rated, name, d, kc, p)
-            P_dc, P_px = CF.winding_loss(lo["I_h"], lo["f"], d, p.THETA_HS_RATED, p)
+            P_dc, P_px = CF.winding_loss(lo["I_h"], lo["f"], d, kc["theta_hs_design"], p)
             P_w = P_dc + P_px
             ref[name] = {"P_w": P_w, "P_dc": P_dc, "P_px": P_px, "P_c": lo["P_c"], "P_c_harm": lo["P_c_harm"],
                          "P_eq": P_w + p.W_CORE * lo["P_c"], "I_1": lo["I_h"][lo["h"] == 1][0],
@@ -930,7 +934,9 @@ class Calculation_functions_class:
                 "rated fundamental [A]": r["I_1"], "needed h on core surface [W/m2K]": r["h_required"],
                 "exposed core surface [m2]": d["A_core_exposed"],
                 "rated T_core estimate [°C]": p.T_AMB_DESIGN + r["P_c"] / (p.H_CORE * d["A_core_exposed"]),
+                "design hot spot at the rated point [°C]": kc["theta_hs_design"],
                 "rated hot-spot rise [K]": kc["dT_hs_rated"],
+                "life at the rated point [years]": CF.inductor_life_hours(kc["theta_hs_design"], kc) / p.HOURS_PER_YEAR,
                 "strand limit frequency at rated hot spot [kHz]": CF.strand_limit_frequency(p.THETA_HS_RATED, p) / 1e3,
             }
         return pd.DataFrame(rows)
@@ -941,8 +947,11 @@ class Calculation_functions_class:
 
     @staticmethod
     def tan_delta_0(p):
-        """Dielectric part of tan d:  tan d = tan d0 + R_s w C, at the datasheet frequency.   [IEC61071] 3.38"""
-        td0 = p.TAN_D - p.RS_20 * 2.0 * np.pi * p.F_TAN_D * p.C_CAN_R
+        """
+        Dielectric part of tan d:  tan d = tan d0 + R_s w C, at the datasheet frequency.   [IEC61071] 3.38
+        From the datasheet R_s: the calibration K_CAL changes the resistive part only.
+        """
+        td0 = p.TAN_D - p.RS_20_DATASHEET * 2.0 * np.pi * p.F_TAN_D * p.C_CAN_R
         if td0 <= 0.0:
             raise ValueError(f"tan_delta_0 = {td0:.3e} <= 0: R_s, C and tan delta are inconsistent.")
         return td0
@@ -959,6 +968,7 @@ class Calculation_functions_class:
         Hot spot to ambient: at I_max and the largest ambient the hot spot reaches its limit.
         I_max is rated at high frequency, where the loss is resistive only:
             R_th = (T_hs,max - T_amb,max) / (I_max^2 R_s(T_hs,max))                     [B3237X] p.25, p.29
+        With the calibrated R_s = K_CAL R_s,ds and I_max = I_max,ds / K_CAL this is K_CAL R_th,ds.
         """
         return (p.T_HS_MAX - p.T_AMB_MAX) / (p.I_MAX ** 2 * Calculation_functions_class.rs_at(p.T_HS_MAX, p))
 
