@@ -18,7 +18,8 @@ Chain for one mission profile:
                           datasheet temperature (25, 125, 175 °C); any T_vj by linear interpolation  [SAM15], [Bie04]
   5. Thermal network      datasheet Foster junction -> heat sink, one-node heat sink -> ambient;
                           exact modal solution for steps of constant losses, Z_th(j w) for the ripple
-  6. Heat sink            R_th,ha sized at the rated point (hottest junction = TJ_DESIGN), unless given
+  6. Heat sink            R_th,ha sized at the rated point, unless given: switch life = LIFE_DESIGN_YEARS
+                          ("life") or hottest junction = TJ_DESIGN ("tj")
   7. Coupling             losses(T_vj) and T_vj(losses) iterated over the whole profile
   8. Cycles               50 Hz cycles per operating point counted over one period; slow cycles by
                           rainflow on T_vj at the sample boundaries, merged with the 50 Hz cycles at
@@ -478,20 +479,56 @@ class Calculation_functions_class:
         wD = CF.interp_rows(tab["P_D"], Y[1], c["T"])
         RI, RD = CF.ripple(net, wI, wD, p.F_GRID)
         return {"op": op, "table": tab, "net": net, "Tj_I": Y[0, 0], "Tj_D": Y[1, 0], "T_hs": Y[2, 0],
+                "R_I": RI, "R_D": RD,
                 "Tj_I_max": Y[0, 0] + RI.max(), "Tj_D_max": Y[1, 0] + RD.max(),
                 "dTj_I_50Hz": np.ptp(RI), "dTj_D_50Hz": np.ptp(RD), "P_I": PI[0], "P_D": PD[0],
                 "P_lead": tab["P_lead"][0], "iterations": it}
 
     @staticmethod
+    def rated_point_life(p, rated):
+        """
+        Life [years] of the IGBT and the diode at the rated point in continuous operation: the 50 Hz
+        cycles of one period (periodic_cycles on the ripple of rated_point) repeated F_GRID times a second,
+            life = 1 / (F_GRID sum_k 1 / N_f,k)                                            [Min45]
+        A constant operating point has no slow cycles. Returns {"IGBT", "Diode", "Switch"} [years].
+        """
+        CF = Calculation_functions_class
+        out = {}
+        for dev, k in (("IGBT", "I"), ("Diode", "D")):
+            dT, off, ton, cnt = CF.periodic_cycles(rated[f"R_{k}"], 1.0 / p.F_GRID)
+            d = float(np.sum(cnt * CF.damage_per_cycle(dT, rated[f"Tj_{k}"] + off, ton, dev, p)))
+            out[dev] = np.inf if d <= 0 else 1.0 / (d * p.F_GRID) / 3600.0 / p.HOURS_PER_YEAR
+        out["Switch"] = min(out["IGBT"], out["Diode"])
+        return out
+
+    @staticmethod
     def size_heat_sink(p, c):
         """
-        R_th,ha per module so that the hottest junction (mean + 50 Hz ripple) reaches TJ_DESIGN at
-        the rated point and T_AMB_DESIGN (bisection; T_vj rises monotonically with R_th,ha).
-        A given R_TH_HA is used unchanged. Raises if TJ_DESIGN cannot be met even with R_th,ha -> 0.
+        R_th,ha per module at the rated point and T_AMB_DESIGN (bisection), HEAT_SINK_SIZING:
+          "life": the switch (the shorter-lived of IGBT and diode) reaches LIFE_DESIGN_YEARS by
+                  rated_point_life; the life falls monotonically with R_th,ha
+          "tj":   the hottest junction (mean + 50 Hz ripple) reaches TJ_DESIGN; T_vj rises
+                  monotonically with R_th,ha
+        A given R_TH_HA is used unchanged. Raises if the target cannot be met even with R_th,ha -> 0.
         """
         CF = Calculation_functions_class
         if p.R_TH_HA is not None:
             return float(p.R_TH_HA), CF.rated_point(p, c, float(p.R_TH_HA))
+        if p.HEAT_SINK_SIZING == "life":
+            life = lambda R: CF.rated_point_life(p, CF.rated_point(p, c, R))["Switch"]
+            lo, hi = 1e-6, 1e-3
+            if life(lo) <= p.LIFE_DESIGN_YEARS:
+                raise ValueError(f"The switch lives less than LIFE_DESIGN_YEARS = {p.LIFE_DESIGN_YEARS:g} years at "
+                                 f"the rated point even with an ideal heat sink: lower FSW, add modules in parallel "
+                                 f"or lower LIFE_DESIGN_YEARS.")
+            while life(hi) > p.LIFE_DESIGN_YEARS:
+                hi *= 2.0
+            for _ in range(60):
+                mid = np.sqrt(lo * hi)
+                lo, hi = (mid, hi) if life(mid) > p.LIFE_DESIGN_YEARS else (lo, mid)
+            return hi, CF.rated_point(p, c, hi)
+        if p.HEAT_SINK_SIZING != "tj":
+            raise ValueError("HEAT_SINK_SIZING must be 'life' or 'tj'.")
         hot = lambda R: (lambda r: max(r["Tj_I_max"], r["Tj_D_max"]))(CF.rated_point(p, c, R))
         lo, hi = 1e-6, 1.0
         if hot(lo) >= p.TJ_DESIGN:

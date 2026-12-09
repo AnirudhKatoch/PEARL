@@ -49,6 +49,9 @@ Sign convention (as in the LCL filter and DC-link modules of PEARL):
 Temperatures are in °C, lifetimes in hours unless the name says years, power-cycling lives in cycles.
 Values marked [ASSUMED] are choices of this module, not taken from a source.
 Values marked [TO DIGITISE] still have to be read from a datasheet figure.
+Values marked [20-YEAR DESIGN] set the design point used in every module of PEARL: at 1 MVA, unity
+power factor, rated voltages and T_AMB_DESIGN = 40 °C in continuous operation, the switch lives
+LIFE_DESIGN_YEARS = 20 years. Here the heat sink is sized for it (section 8b).
 
 Sources
     [FF1800]   Infineon Technologies, FF1800R12IE5P, PrimePACK 3+ B-series module with Trench/Fieldstop
@@ -184,7 +187,10 @@ class Input_parameters_class:
         # 5. Design ambient
         # =====================================================================
         # The ambient of every sample is T_AMB (section 3).
-        self.T_AMB_DESIGN = 40.0     # [°C] cooling air of the rated point, as in the LCL filter module  [ASSUMED]
+        self.T_AMB_DESIGN = 40.0     # [°C] cooling air of the rated point, as in the LCL filter and
+                                     #      DC-link modules                                           [20-YEAR DESIGN]
+        self.LIFE_DESIGN_YEARS = 20.0   # [years] life of the switch (IGBT + diode) at the rated point and
+                                        #         T_AMB_DESIGN, continuous operation (section 8b)    [20-YEAR DESIGN]
 
         # =====================================================================
         # 6. IGBT module
@@ -313,10 +319,15 @@ class Input_parameters_class:
                              "tau": np.array([0.000935, 0.0281, 0.146, 1.1])}      # [s]
 
         # 8b. Heat sink to ambient, per module (2 IGBTs + 2 diodes). Forced air or liquid cooling.
-        # R_TH_HA = None: sized so that the hottest junction reaches TJ_DESIGN at the rated point
-        # (section 3) and T_AMB_DESIGN; a number fixes the heat sink.                        [ASSUMED]
+        # R_TH_HA = None: sized at the rated point (section 3) and T_AMB_DESIGN by HEAT_SINK_SIZING;
+        # a number fixes the heat sink.                                                      [ASSUMED]
+        #   "life": the switch lives LIFE_DESIGN_YEARS = 20 years (50 Hz cycles, Semikron model)
+        #           -> R_th,ha 9.53 K/kW, T_vj IGBT 169.9 °C at the ripple peak (5 K below TVJ_OP_MAX)
+        #   "tj":   the hottest junction reaches TJ_DESIGN = 150 °C
+        #           -> R_th,ha 6.95 K/kW, switch life 50.9 years
+        self.HEAT_SINK_SIZING = "life"       # [-]   "life" or "tj"                                 [20-YEAR DESIGN]
         self.R_TH_HA   = None                # [K/W] heat sink to ambient, per module
-        self.TJ_DESIGN = 150.0               # [°C]  design junction temperature, 25 K below TVJ_OP_MAX [ASSUMED]
+        self.TJ_DESIGN = 150.0               # [°C]  design junction temperature for "tj", 25 K below TVJ_OP_MAX [ASSUMED]
         self.TAU_HS    = 120.0               # [s]   heat sink time constant, C_HS = TAU_HS / R_TH_HA  [ASSUMED]
 
         # =====================================================================

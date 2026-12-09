@@ -211,12 +211,15 @@ def b_life_weibull(groups, x):
     fin = [g for g in groups if np.isfinite(g["eta"]) and np.isfinite(g["beta"])]
     if not fin:
         return np.inf
-    hi = min(g["eta"] * (target / g["n"]) ** (1.0 / g["beta"]) for g in fin)    # B_x of the weakest group
-    lo = hi
-    while sum(_cum_hazard(lo, g) for g in fin) > target:
-        lo /= 10.0
+    b_groups = [g["eta"] * (target / g["n"]) ** (1.0 / g["beta"]) for g in fin]  # B_x of every group alone
+    if len(fin) == 1:
+        return float(b_groups[0])                                                  # closed form
     f = lambda lt: float(sum(_cum_hazard(np.exp(lt), g) for g in fin) - target)
-    return float(np.exp(brentq(f, np.log(lo), np.log(hi) + 1e-12, xtol=1e-10)))
+    hi = np.log(min(b_groups)) + 1e-6          # just past the weakest group: f(hi) > 0
+    lo = hi - np.log(10.0)
+    while f(lo) >= 0.0:                        # step down by decades until f(lo) < 0
+        lo -= np.log(10.0)
+    return float(np.exp(brentq(f, lo, hi, xtol=1e-12)))
 
 
 def sample_inverters(groups, runs, seed):
@@ -472,7 +475,13 @@ def run_inverter(P, Q, T_amb, seconds_per_sample, VG_LL, VDC, folders, run, over
     Returns dict: the results of every module, the inverter tables and the folders written.
     """
     t0 = time.time()
+    unknown = [k for k in list(run) + list(overrides or {}) if k not in GROUP_READERS]
+    if unknown:
+        raise KeyError(f"Unknown module name(s) {unknown}; use {list(GROUP_READERS)}.")
     keys = [k for k in GROUP_READERS if run.get(k, False)]
+    for k in GROUP_READERS:
+        if k not in keys:
+            print(f"NOTE: {k} is switched off in main.py: its components are left out of the inverter.")
     if not keys:
         raise ValueError("No module is enabled: set at least one of RUN_DC_LINK, RUN_IGBT, RUN_LCL to True.")
     ov = {k: {**(common_overrides or {}), **((overrides or {}).get(k, {}))} for k in keys}

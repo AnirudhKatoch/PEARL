@@ -5,7 +5,8 @@ Runs the IGBT and diode lifetime and reliability module of PEARL over one missio
 
     inputs and checks          Input_parameters_class, profile, device data and lifetime model checks
     device data                on-state fits and switching energies per datasheet temperature, once per run
-    heat sink                  R_th,ha sized at the rated point (hottest T_vj = TJ_DESIGN), unless given
+    heat sink                  R_th,ha sized at the rated point (switch life = LIFE_DESIGN_YEARS or hottest
+                               T_vj = TJ_DESIGN), unless given
     operating points           samples with the same rounded P, Q, VG_LL, VDC evaluated once: losses over
                                one 50 Hz period at every datasheet temperature
     temperatures               losses <-> T_vj iterated over the whole profile (exact thermal steps)
@@ -67,10 +68,17 @@ def _edges(p):
 def _rated_table(p, R_ha, rated):
     """The module at the rated point (S_RATED, pf 1, rated voltages, T_AMB_DESIGN) with the heat sink used."""
     P_inv = p.N_SWITCHES * (rated["P_I"] + rated["P_D"] + rated["P_lead"])
+    life = CF.rated_point_life(p, rated)
     out = {
         "R_th,ha per module [K/kW]": 1e3 * R_ha,
         "R_th,ha one heat sink for all modules [K/kW]": 1e3 * R_ha / (p.N_PHASES * p.MODULES_PER_PHASE),
         "heat sink sized by the model": p.R_TH_HA is None,
+        "heat sink sized for": ("given" if p.R_TH_HA is not None else
+                                f"switch life {p.LIFE_DESIGN_YEARS:g} years" if p.HEAT_SINK_SIZING == "life"
+                                else f"T_vj {p.TJ_DESIGN:g} °C"),
+        "Life IGBT at the rated point [years]": life["IGBT"],
+        "Life diode at the rated point [years]": life["Diode"],
+        "Life switch at the rated point [years]": life["Switch"],
         "phase current per module [A]": rated["op"]["I [A]"][0],
         "modulation index [-]": rated["op"]["M [-]"][0],
         "P loss IGBT [W]": rated["P_I"], "P loss diode [W]": rated["P_D"],
@@ -453,7 +461,8 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
                     zth=CF.thermal_impedance_curves(net, p), rainflow=rainflow,
                     lifetime_curves=_lifetime_curves(p), groups=groups, b_lives=b_lives, samples=lives,
                     model_results=model_results,
-                    miner_lives={"model": p.LIFETIME_MODEL, **model_results[p.LIFETIME_MODEL]})
+                    miner_lives={"model": p.LIFETIME_MODEL, **model_results[p.LIFETIME_MODEL],
+                                 "rated": float(df_rated.at["Life switch at the rated point [years]", "rated point"])})
     timing["save and plot"] = time.time() - t
     timing["total"] = time.time() - t_start
 
@@ -468,6 +477,8 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
     print(f"  T_vj IGBT {rp['T_vj IGBT, mean [°C]']:.1f} °C (peak {rp['T_vj IGBT, ripple peak [°C]']:.1f} °C), "
           f"diode {rp['T_vj diode, mean [°C]']:.1f} °C (peak {rp['T_vj diode, ripple peak [°C]']:.1f} °C), "
           f"heat sink {rp['T heat sink [°C]']:.1f} °C")
+    print(f"  Life of the switch {float(rp['Life switch at the rated point [years]']):.4g} years "
+          f"(design {p.LIFE_DESIGN_YEARS:g} years), heat sink sized for {rp['heat sink sized for']}")
     print(f"Electro-thermal iterations over the profile: {temps['iterations']}")
     print("\nLifetime and reliability")
     print(frames["df_3_lifetime_reliability"].map(lambda v: f"{v:.4g}" if np.isfinite(v) else "").to_string())

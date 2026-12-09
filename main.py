@@ -15,7 +15,7 @@ of each module.
 
 Results: Results/<time stamp>/
     Inverter/            inverter tables and figures
-    DC-link capacitor/   results of the module, as when it runs on its own
+    DC Link Capacitor/   results of the module, as when it runs on its own
     IGBT and Diode/
     LCL filter/
 
@@ -41,7 +41,7 @@ RUN_IGBT    = True
 RUN_LCL     = True
 
 # Folder of every module under D:\PEARL
-FOLDERS = {"DC-link capacitor": "DC-link capacitor",
+FOLDERS = {"DC-link capacitor": "DC Link Capacitor",
            "IGBT and Diode":    "IGBT and Diode",
            "LCL filter":        "LCL filter"}
 

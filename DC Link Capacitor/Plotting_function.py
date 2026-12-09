@@ -19,6 +19,7 @@ Figures
     Fig_08_unreliability             unreliability of one can and of the bank over the years
     Fig_09_B10                       B10 of one can, of the bank, and of the bank from the MC samples
     Fig_10_MC_lives                  histogram of the Monte Carlo lives of one can with the Weibull fit
+    Fig_11_life_Miner                life of one can (= the bank) from Miner's rule, with the design life
 
 Time axis of the profile figures: the unit follows the length of the profile (seconds,
 minutes, hours, days, months, years). Each sample holds for SECONDS_PER_SAMPLE, so profiles
@@ -32,6 +33,7 @@ Inputs
     groups      {"Can": (eta, beta, 1), "Bank": (eta, beta, N_CANS)}, eta in years
     b_lives     {"Can": B_x, "Bank": B_x, "Bank, samples": B_x} in years
     samples     Monte Carlo lives of one can [years]
+    miner_life  {"life": life of one can from Miner's rule [years], "rated": life at the rated point [years]}
 """
 
 import logging
@@ -482,13 +484,58 @@ class Plotting_functions_class:
         ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=1)
         return PF._save(fig, fig_dir, "Fig_10_MC_lives", p)
 
+    @staticmethod
+    def plot_miner_life(miner_life, p, fig_dir):
+        """
+        Life from Miner's rule with the nominal parameters (no Monte Carlo), the value on top: one can
+        over the mission profile, which is also the life of the bank, as every can carries the same
+        stress; and one can at the rated point (S_RATED, pf 1, T_AMB_DESIGN) for comparison. The dashed
+        line is the design life LIFE_DESIGN_YEARS. Logarithmic axis when the values span more than a
+        factor 20; a can without damage is marked "no damage".
+        """
+        PF = Plotting_functions_class
+        labels = {"life": f"Mission profile\n(one can = bank of {p.N_CANS})",
+                  "rated": f"Rated point\n({p.S_RATED / 1e6:g} MVA, pf 1, {p.T_AMB_DESIGN:g} °C)"}
+        colors = {"life": p.COLOR_C, "rated": p.COLOR_RATED}
+        keys = [k for k in labels if k in miner_life]
+        vals = np.array([miner_life[k] for k in keys], float)
+        ok = np.isfinite(vals) & (vals > 0)
+        ref = getattr(p, "LIFE_DESIGN_YEARS", np.nan)
+        span = np.r_[vals[ok], ref] if np.isfinite(ref) else vals[ok]
+        top, low = (span.max(), span.min()) if span.size else (1.0, 1.0)
+        log = top / low > 20.0
+        base = 10 ** np.floor(np.log10(low)) if log else 0.0
+
+        fig, ax = plt.subplots(figsize=(p.FIG_WIDTH, 4.8))
+        xpos = np.arange(len(keys))
+        bars = ax.bar(xpos, np.where(ok, vals, base), width=0.6, color=[colors[k] for k in keys])
+        for b, v, good in zip(bars, vals, ok):
+            ax.annotate(PF._num(v) if good else "no damage", xy=(b.get_x() + b.get_width() / 2, v if good else base),
+                        xytext=(0, 3), textcoords="offset points", ha="center", va="bottom")
+        if np.isfinite(ref):
+            ax.axhline(ref, color="black", linestyle="--", linewidth=1.0, label=f"design life {ref:g} years")
+            ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        ax.set_xticks(xpos)
+        ax.set_xticklabels([labels[k] for k in keys])
+        ax.set_ylabel("Life, Miner's rule [years]")
+        ax.set_title(f"Lifetime model: {p.LIFETIME_MODEL}", loc="left")
+        if log:
+            ax.set_yscale("log")
+            ax.set_ylim(base, 10 ** (np.log10(top) + 0.08 * np.log10(top / base) + 0.3))
+            ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+            ax.yaxis.set_minor_formatter(NullFormatter())
+        else:
+            ax.set_ylim(0, 1.2 * top)
+        ax.grid(axis="x", visible=False)
+        return PF._save(fig, fig_dir, "Fig_11_life_Miner", p)
+
     # =====================================================================
     # 5. All figures
     # =====================================================================
 
     @staticmethod
     def plot_all(df_profile, p, fig_dir, fit_curves=None, fit_text=None, groups=None, b_lives=None,
-                 samples=None):
+                 samples=None, miner_life=None):
         """Every figure for which the inputs are given; returns the list of files written."""
         PF = Plotting_functions_class
         PF.apply_style(p)
@@ -505,4 +552,6 @@ class Plotting_functions_class:
             files.append(PF.plot_b10_bar(b_lives or {}, p, fig_dir))
             if samples is not None and "Can" in groups:
                 files.append(PF.plot_mc_lives(samples, groups["Can"][0], groups["Can"][1], p, fig_dir))
+        if miner_life:
+            files.append(PF.plot_miner_life(miner_life, p, fig_dir))
         return files

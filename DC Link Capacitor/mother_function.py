@@ -200,7 +200,9 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
                     "df_3_lifetime_reliability", "df_4_rating_checks", "df_5_lifetime_model", "df_6_rated_point"))
     if p.SAVE_FIGURES:
         fit_curves, fit_text = _fit_curves(p, m)
-        PF.plot_all(df_profile, p, fig_dir, fit_curves, fit_text, groups, b_lives, lives)
+        miner_life = {"life": df_life.at["Life of one can, Miner [years]", "DC-link bank"],
+                      "rated": float(df_rated.at["Life [h]", "rated point"]) / p.HOURS_PER_YEAR}
+        PF.plot_all(df_profile, p, fig_dir, fit_curves, fit_text, groups, b_lives, lives, miner_life)
 
     # ----------------------------------------#
     # Summary
@@ -208,7 +210,8 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
     bx = f"B{p.B_PERCENT:g}"
     rp = df_rated["rated point"]
     print(f"\nRated point ({p.S_RATED / 1e6:g} MVA, pf 1, {p.VDC_RATED:g} V, {p.T_AMB_DESIGN:g} °C): "
-          f"{rp['I per can [A]']:.1f} A per can, {rp['P loss per can [W]']:.2f} W, hot spot {rp['T_HS [°C]']:.1f} °C")
+          f"{rp['I per can [A]']:.1f} A per can, {rp['P loss per can [W]']:.2f} W, hot spot {rp['T_HS [°C]']:.1f} °C, "
+          f"life {float(rp['Life [h]']) / p.HOURS_PER_YEAR:.4g} years (design {p.LIFE_DESIGN_YEARS:g} years)")
     print(f"Lifetime model: Ea = {m['Ea [eV]']:.3g} eV, n = {m['n [-]']:.3g}")
     cols = [c for c in ("Life of one can, Miner [years]", "Damage from extrapolated points [%]", "MC beta [-]",
                         f"MC {bx} can [years]", f"MC {bx} bank of {p.N_CANS} [years]") if c in df_life.index]

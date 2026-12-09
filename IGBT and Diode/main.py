@@ -8,11 +8,11 @@ Runs the IGBT and diode module of PEARL. Three cases, chosen with RUN:
                 pf     = 1, and 0.9, 0.8, ..., 0 both inductive (Q absorbed, Q < 0) and
                          capacitive (Q injected, Q > 0)
                 P      = S pf,   Q = +/- S sqrt(1 - pf^2)
-                T_amb  = 25 °C; rated grid and DC-link voltage
+                T_amb  = 40 °C, the design ambient; rated grid and DC-link voltage
             One sample per minute (60 samples). A constant profile has no slow cycles: the damage comes
             from the 50 Hz cycles alone, so the lives compare the operating points with each other.
-            The heat sink is sized at the design ambient T_AMB_DESIGN = 40 °C (Input_parameters), not at
-            the sweep ambient, so the junctions stay below TJ_DESIGN in every scenario.
+            The heat sink is sized once at the rated point (Input_parameters), so it is the same in every
+            scenario.
             Every scenario is one call of mother_function and writes its own Results/<time stamp>
             folder. The main results of all scenarios are collected in one table,
             Results/pf_sweep_<time stamp>.parquet.
@@ -23,6 +23,7 @@ Runs the IGBT and diode module of PEARL. Three cases, chosen with RUN:
                 T_amb  = T_AMB_RATED_DAY (40 °C, the design ambient of the heat sink)
                 rated grid and DC-link voltage
             A constant profile has no slow cycles: the damage comes from the 50 Hz cycles alone.
+            The heat sink is sized for a switch life of 20 years at this point (Input_parameters, section 8b).
 
 The heat sink is sized by mother_function at the rated point (Input_parameters, R_TH_HA = None), so it
 is the same in every scenario; give R_TH_HA there to use a fixed heat sink.
@@ -39,7 +40,7 @@ from mother_function import mother_function
 RUN                = "rated_day" # "pv_day" (one-day example), "pf_sweep" (21 scenarios) or "rated_day" (24 h at 1 pu, pf 1)
 
 S_RATED            = 1e6         # [VA] must match Input_parameters
-T_AMB              = 25.0        # [°C] ambient of the sweep (the heat sink is sized at T_AMB_DESIGN = 40 °C)
+T_AMB              = 40.0        # [°C] ambient of the sweep, the design ambient T_AMB_DESIGN
 HOURS              = 1.0         # [h]  length of each scenario
 SECONDS_PER_SAMPLE = 60.0        # [s]  one sample per minute
 PF_STEP            = 0.1         # [-]

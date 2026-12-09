@@ -28,7 +28,8 @@ Figures
     Fig_14_B10                       B10 of IGBT, diode, switch, inverter, and inverter from the samples
     Fig_15_MC_lives                  histograms of the Monte Carlo lives with the Weibull fits
     Fig_16_lifetime_models           life per lifetime model (only when several models were run)
-    Fig_17_life_Miner                life from Miner's rule of IGBT, diode and switch (= inverter)
+    Fig_17_life_Miner                life from Miner's rule of IGBT, diode and switch (= inverter), the switch
+                                     at the rated point, and the design life
 
 Time axis of the profile figures: the unit follows the length of the profile (seconds,
 minutes, hours, days, months, years). Each sample holds for SECONDS_PER_SAMPLE, so profiles
@@ -50,7 +51,8 @@ Inputs (all built in mother_function.py)
     b_lives         {"IGBT", "Diode", "Switch", "Inverter", "Inverter, samples": B_x in years}
     samples         {"IGBT", "Diode", "Switch": Monte Carlo lives [years]}
     model_results   {model name: {"IGBT": life [years], "Diode": life [years]}}
-    miner_lives     {"model": name, "IGBT": life [years], "Diode": life [years]} of the main lifetime model
+    miner_lives     {"model": name, "IGBT": life [years], "Diode": life [years]} of the main lifetime model,
+                    optionally "rated": life of the switch at the rated point [years]
 """
 
 import logging
@@ -318,7 +320,8 @@ class Plotting_functions_class:
             PF._series(ax[0], ta, df[C[kmax]], col, f"{name}, ripple peak", band=False, stat="max",
                        linestyle=":", linewidth=1.2)
         PF._limit(ax[0], p.TVJ_OP_MAX, f"T_vj,op,max {p.TVJ_OP_MAX:.0f} °C", ta["x_end"])
-        PF._limit(ax[0], p.TJ_DESIGN, f"design {p.TJ_DESIGN:.0f} °C", ta["x_end"], color=p.COLOR_RATED, below=True)
+        if getattr(p, "HEAT_SINK_SIZING", "tj") == "tj":
+            PF._limit(ax[0], p.TJ_DESIGN, f"design {p.TJ_DESIGN:.0f} °C", ta["x_end"], color=p.COLOR_RATED, below=True)
         ax[0].set_ylabel("Junction\ntemperature [°C]")
         ax[0].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
         PF._series(ax[1], ta, df[C["T_hs"]], p.COLOR_HS, "heat sink")
@@ -714,7 +717,9 @@ class Plotting_functions_class:
         """
         Life from Miner's rule with the nominal parameters (no Monte Carlo), one bar each, the value on
         top: IGBT, diode, and the switch, which fails with the shorter-lived of the two. Every one of the
-        N_SWITCHES switches carries the same stress, so the inverter life equals the switch life.
+        N_SWITCHES switches carries the same stress, so the inverter life equals the switch life. With
+        "rated" in miner_lives, the switch at the rated point (S_RATED, pf 1, T_AMB_DESIGN) is added; the
+        dashed line is the design life LIFE_DESIGN_YEARS.
         Logarithmic axis when the values span more than a factor 20. A device without damage is marked
         "no damage" at the bottom of the axis.
         """
@@ -724,6 +729,10 @@ class Plotting_functions_class:
         labels = {"IGBT": "IGBT", "Diode": "Diode",
                   "Switch": f"Switch = inverter\n({p.N_SWITCHES} switches)"}
         colors = {"IGBT": p.COLOR_IGBT, "Diode": p.COLOR_DIODE, "Switch": p.COLOR_SWITCH}
+        if "rated" in miner_lives:
+            life["Rated"] = miner_lives["rated"]
+            labels["Rated"] = f"Switch at the\nrated point ({p.T_AMB_DESIGN:g} °C)"
+            colors["Rated"] = p.COLOR_RATED
         keys = list(labels)
         vals = np.array([life[k] for k in keys], float)
         ok = np.isfinite(vals) & (vals > 0)
@@ -732,13 +741,17 @@ class Plotting_functions_class:
         log = ok.any() and top / low > 20.0
         base = 10 ** np.floor(np.log10(low)) if log else 0.0
 
-        fig, ax = plt.subplots(figsize=(1.2 * p.FIG_WIDTH, 4.8))
+        fig, ax = plt.subplots(figsize=((1.2 + 0.3 * (len(keys) - 3)) * p.FIG_WIDTH, 4.8))
         xpos = np.arange(len(keys))
         bars = ax.bar(xpos, np.where(ok, vals, base), width=0.6, color=[colors[k] for k in keys])
         for b, v, good in zip(bars, vals, ok):
             ax.annotate(PF._num_wide(v) if good else "no damage",
                         xy=(b.get_x() + b.get_width() / 2, v if good else base),
                         xytext=(0, 3), textcoords="offset points", ha="center", va="bottom")
+        ref = getattr(p, "LIFE_DESIGN_YEARS", np.nan)
+        if np.isfinite(ref):
+            ax.axhline(ref, color="black", linestyle="--", linewidth=1.0, label=f"design life {ref:g} years")
+            ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
         ax.set_xticks(xpos)
         ax.set_xticklabels([labels[k] for k in keys])
         ax.set_ylabel("Life, Miner's rule [years]")
