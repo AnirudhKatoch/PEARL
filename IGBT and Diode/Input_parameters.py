@@ -82,7 +82,6 @@ Sources
 import os
 import numpy as np
 
-
 class Input_parameters_class:
 
     def __init__(self, P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None, VDC_in=None):
@@ -101,6 +100,7 @@ class Input_parameters_class:
         # =====================================================================
         # 1. Results folder
         # =====================================================================
+
         # Every run writes to RESULTS_DIR/<time stamp>/DATAFRAME_SUBDIR and FIGURE_SUBDIR.
         self.BASE_DIR         = os.path.dirname(os.path.abspath(__file__))   # folder of this file
         self.RESULTS_DIR      = os.path.join(self.BASE_DIR, "Results")

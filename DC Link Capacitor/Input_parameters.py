@@ -186,7 +186,7 @@ class Input_parameters_class:
         #   The current ratings follow from the datasheet's own thermal rule with the calibrated ESR and
         #   R_th (section 6c), so the virtual datasheet stays consistent. The lifetime data (L_REF,
         #   LIFETIME_POINTS) are the datasheet values. K_CAL = 1.0 returns to the real capacitor.
-        self.K_CAL = 1.78150               # [-] calibration factor on ESR and R_TH                       [20-YEAR DESIGN]
+        self.K_CAL = 1.78150               # [-] calibration factor on ESR and R_TH   # 1.78150                     [20-YEAR DESIGN]
                                            #     datasheet: 1.0 (was 2.09644 for a 25 °C design ambient)
         self.CAN_NAME       = "Virtual can for a 20-year life, derived from TDK B25694M0238K903"   # datasheet: "TDK B25694M0238K903"
         self.CAPACITOR_TYPE = "film"       # [-] "film" or "electrolytic", selects the admissible lifetime models

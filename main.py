@@ -4,12 +4,14 @@ main.py
 Runs PEARL as one inverter: the DC-link capacitor, IGBT and diode, and LCL filter modules over the
 same mission profile, combined into the reliability of the whole inverter (Inverter_functions.py).
 
-Inputs: five profiles, one value per sample (or one value for all samples)
-    P      [W]    active power
-    Q      [var]  reactive power, > 0 capacitive (Q injected), < 0 inductive (Q absorbed)
-    T_amb  [°C]   ambient temperature
-    VDC    [V]    DC-link voltage, 800 V
-    VG_LL  [V]    grid line-to-line voltage (rms), 400 V
+Inputs
+    S      [VA]   apparent power, one value per sample (mission profile, RUN below)
+    PF     [-]    power factor, one value for all samples (constant), 0 ... 1, with PF_MODE
+                  "inductive" (Q absorbed, Q < 0) or "capacitive" (Q injected, Q > 0)
+                      P = S PF,   Q = -/+ S sqrt(1 - PF^2)
+    T_AMB  [°C]   ambient temperature, one value for all samples (constant)
+    VDC    [V]    DC-link voltage, 800 V, one value for all samples
+    VG_LL  [V]    grid line-to-line voltage (rms), 400 V, one value for all samples
 and the duration of one sample, SECONDS_PER_SAMPLE. All other inputs are in the Input_parameters.py
 of each module.
 
@@ -19,9 +21,9 @@ Results: Results/<time stamp>/
     IGBT and Diode/
     LCL filter/
 
-Profiles, chosen with RUN:
-"pv_day"     one-day PV profile (illustrative, made-up data, the same as in the modules)
-"rated_day"  24 h at the rated point: S = 1 MVA, pf 1, T_amb = 40 °C
+Profiles of S, chosen with RUN:
+"pv_day"     one-day PV profile (illustrative, made-up data, the bell of the modules' PV day)
+"rated_day"  24 h at the rated apparent power, S = 1 MVA (with PF = 1: the rated point)
 """
 
 import numpy as np
@@ -46,6 +48,9 @@ FOLDERS = {"DC-link capacitor": "DC Link Capacitor",
            "LCL filter":        "LCL filter"}
 
 S_RATED            = 1e6     # [VA] must match the Input_parameters of the modules
+PF                 = 0     # [-]  power factor, constant over the profile, 0 ... 1
+PF_MODE            = "inductive"   # "inductive" (Q < 0, absorbed) or "capacitive" (Q > 0, injected); no effect at PF = 1
+T_AMB              = 25.0    # [°C] ambient temperature, constant over the profile (40 °C = design ambient)
 VDC                = 800.0   # [V]  DC-link voltage
 VG_LL              = 400.0   # [V]  grid line-to-line voltage (rms)
 SECONDS_PER_SAMPLE = 60.0    # [s]  one sample per minute
@@ -61,35 +66,39 @@ OVERRIDES = {"DC-link capacitor": {"MC_SEED": 101},
 # Mission profiles
 # =====================================================================
 
-def rated_day(hours=24.0, T_amb=40.0):
-    """P [W], Q [var], T_amb [°C]: rated apparent power at unity power factor, constant ambient."""
+def rated_day(hours=24.0):
+    """S [VA]: rated apparent power over `hours`."""
     n = int(round(hours * 3600 / SECONDS_PER_SAMPLE))
-    return np.full(n, S_RATED), np.zeros(n), np.full(n, T_amb)
+    return np.full(n, S_RATED)
 
 
 def pv_day():
     """
-    P [W], Q [var], T_amb [°C] of an illustrative PV day, one sample per minute:
-      P      clear-sky bell 05:30-20:30, peak 0.95 MW, cloudy spell 11:00-14:00 (seed 1)
-      Q      pf 1 up to 0.5 S_RATED, then inductive, pf 0.95 at S_RATED
-      T_amb  cabinet air, 22 °C before sunrise to 40 °C at 15:00
+    S [VA] of an illustrative PV day, one sample per minute: clear-sky bell 05:30-20:30, peak
+    0.95 MVA, cloudy spell 11:00-14:00 (seed 1).
     """
     n = int(24 * 3600 / SECONDS_PER_SAMPLE)
     t_h = np.arange(n) * SECONDS_PER_SAMPLE / 3600.0
 
-    sunrise, sunset, P_peak = 5.5, 20.5, 0.95 * S_RATED
+    sunrise, sunset, S_peak = 5.5, 20.5, 0.95 * S_RATED
     x = np.clip((t_h - sunrise) / (sunset - sunrise), 0.0, 1.0)
-    P = P_peak * np.sin(np.pi * x) ** 1.5
+    S = S_peak * np.sin(np.pi * x) ** 1.5
 
     rng = np.random.default_rng(1)
     dips = np.convolve(rng.uniform(0.4, 1.0, n), np.ones(15) / 15, mode="same")
-    P = np.where((t_h > 11.0) & (t_h < 14.0), P * dips, P)
+    return np.where((t_h > 11.0) & (t_h < 14.0), S * dips, S)
 
-    share = np.clip((P / S_RATED - 0.5) / 0.5, 0.0, 1.0)
-    Q = -P * np.tan(np.arccos(0.95)) * share
 
-    T_amb = 31.0 + 9.0 * np.sin(2 * np.pi * (t_h - 9.0) / 24.0)
-    return P, Q, T_amb
+def split_power(S, pf, mode):
+    """P [W] and Q [var] from the apparent power S and a constant power factor:
+    P = S pf, Q = -S sqrt(1 - pf^2) inductive (absorbed), +S sqrt(1 - pf^2) capacitive (injected)."""
+    if not 0.0 <= pf <= 1.0:
+        raise ValueError(f"PF must lie between 0 and 1, not {pf}.")
+    if mode not in ("inductive", "capacitive"):
+        raise ValueError("PF_MODE must be 'inductive' or 'capacitive'.")
+    sign = -1.0 if mode == "inductive" else 1.0
+    S = np.asarray(S, float)
+    return S * pf, sign * S * np.sqrt(1.0 - pf ** 2)
 
 
 # =====================================================================
@@ -99,13 +108,16 @@ def pv_day():
 if __name__ == "__main__":
     run = {"DC-link capacitor": RUN_DC_LINK, "IGBT and Diode": RUN_IGBT, "LCL filter": RUN_LCL}
     if RUN == "rated_day":
-        P, Q, T_amb = rated_day()
+        S = rated_day()
         common = {}
     elif RUN == "pv_day":
-        P, Q, T_amb = pv_day()
+        S = pv_day()
         common = {"S_OFF": 0.01 * S_RATED}          # inverter disconnected at night
     else:
         raise ValueError("RUN must be 'rated_day' or 'pv_day'.")
+    P, Q = split_power(S, PF, PF_MODE)
+    print(f"Mission profile '{RUN}': {len(S)} samples of {SECONDS_PER_SAMPLE:g} s, "
+          f"pf {PF:g}{'' if PF == 1.0 else ' ' + PF_MODE}, T_amb {T_AMB:g} °C, VDC {VDC:g} V, VG_LL {VG_LL:g} V")
 
-    results = run_inverter(P, Q, T_amb, SECONDS_PER_SAMPLE, VG_LL, VDC, FOLDERS, run,
+    results = run_inverter(P, Q, T_AMB, SECONDS_PER_SAMPLE, VG_LL, VDC, FOLDERS, run,
                            overrides=OVERRIDES, common_overrides=common)

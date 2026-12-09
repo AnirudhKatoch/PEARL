@@ -47,7 +47,7 @@ PF_STEP            = 0.1         # [-]
 VG_LL              = None        # [V]  grid voltage of the sweep; None = rated (Input_parameters)
 VDC                = None        # [V]  DC-link voltage of the sweep; None = rated (Input_parameters)
 SWEEP_FIGURES      = True        # figures of every sweep scenario (16 per scenario)
-T_AMB_RATED_DAY    = 40.0        # [°C] ambient of the rated day (the design ambient T_AMB_DESIGN)
+T_AMB_RATED_DAY    = 25.0        # [°C] ambient of the rated day (the design ambient T_AMB_DESIGN)
 HOURS_RATED_DAY    = 24.0        # [h]  length of the rated day
 
 # =====================================================================

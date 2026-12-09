@@ -314,7 +314,7 @@ class Input_parameters_class:
         #   R_th: I_max = I_MAX_DATASHEET / K_CAL = 39.8 A, so the 56.8 A of the rated point exceed the
         #   rating of this virtual can (flagged by the rating checks). This is the price of a 20-year film
         #   capacitor at a voltage the design cannot change. K_CAL = 1.0 returns to the real capacitor.
-        self.K_CAL        = 1.50815      # [-]   calibration factor on R_s and R_th                [20-YEAR DESIGN]
+        self.K_CAL        = 1.50815      # [-]   calibration factor on R_s and R_th     # 1.50815            [20-YEAR DESIGN]
                                          #       datasheet: 1.0
         self.CAN_NAME     = "Virtual can for a 20-year life, derived from TDK B32373A2407J050"   # datasheet: "TDK B32373A2407J050"
         self.N_PARALLEL   = 2            # [-]   cans in parallel per phase
