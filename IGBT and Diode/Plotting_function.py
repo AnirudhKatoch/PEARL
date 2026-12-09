@@ -28,6 +28,7 @@ Figures
     Fig_14_B10                       B10 of IGBT, diode, switch, inverter, and inverter from the samples
     Fig_15_MC_lives                  histograms of the Monte Carlo lives with the Weibull fits
     Fig_16_lifetime_models           life per lifetime model (only when several models were run)
+    Fig_17_life_Miner                life from Miner's rule of IGBT, diode and switch (= inverter)
 
 Time axis of the profile figures: the unit follows the length of the profile (seconds,
 minutes, hours, days, months, years). Each sample holds for SECONDS_PER_SAMPLE, so profiles
@@ -49,6 +50,7 @@ Inputs (all built in mother_function.py)
     b_lives         {"IGBT", "Diode", "Switch", "Inverter", "Inverter, samples": B_x in years}
     samples         {"IGBT", "Diode", "Switch": Monte Carlo lives [years]}
     model_results   {model name: {"IGBT": life [years], "Diode": life [years]}}
+    miner_lives     {"model": name, "IGBT": life [years], "Diode": life [years]} of the main lifetime model
 """
 
 import logging
@@ -59,7 +61,7 @@ import matplotlib
 matplotlib.use("Agg")                      # files only, no windows
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm
-from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
+from matplotlib.ticker import FuncFormatter, LogFormatterMathtext, LogLocator, NullFormatter
 
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)   # silent font fallback
 
@@ -202,6 +204,16 @@ class Plotting_functions_class:
         if not np.isfinite(v):
             return "n.a."
         return f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.3g}"
+
+    @staticmethod
+    def _num_wide(v):
+        """Number for labels over many decades: as _num below 1e5, a x 10^n above (3.19 x 10^11)."""
+        if not np.isfinite(v):
+            return "n.a."
+        if abs(v) < 1e5:
+            return Plotting_functions_class._num(v)
+        e = int(np.floor(np.log10(abs(v))))
+        return rf"$\mathregular{{{v / 10 ** e:.3g} \times 10^{{{e}}}}}$"
 
     @staticmethod
     def _power_scale(p):
@@ -698,6 +710,53 @@ class Plotting_functions_class:
         return PF._save(fig, fig_dir, "Fig_14_B10", p)
 
     @staticmethod
+    def plot_miner_life(miner_lives, p, fig_dir):
+        """
+        Life from Miner's rule with the nominal parameters (no Monte Carlo), one bar each, the value on
+        top: IGBT, diode, and the switch, which fails with the shorter-lived of the two. Every one of the
+        N_SWITCHES switches carries the same stress, so the inverter life equals the switch life.
+        Logarithmic axis when the values span more than a factor 20. A device without damage is marked
+        "no damage" at the bottom of the axis.
+        """
+        PF = Plotting_functions_class
+        life = {"IGBT": miner_lives["IGBT"], "Diode": miner_lives["Diode"]}
+        life["Switch"] = min(life["IGBT"], life["Diode"])
+        labels = {"IGBT": "IGBT", "Diode": "Diode",
+                  "Switch": f"Switch = inverter\n({p.N_SWITCHES} switches)"}
+        colors = {"IGBT": p.COLOR_IGBT, "Diode": p.COLOR_DIODE, "Switch": p.COLOR_SWITCH}
+        keys = list(labels)
+        vals = np.array([life[k] for k in keys], float)
+        ok = np.isfinite(vals) & (vals > 0)
+        top = np.max(vals[ok]) if ok.any() else 1.0
+        low = np.min(vals[ok]) if ok.any() else 1.0
+        log = ok.any() and top / low > 20.0
+        base = 10 ** np.floor(np.log10(low)) if log else 0.0
+
+        fig, ax = plt.subplots(figsize=(1.2 * p.FIG_WIDTH, 4.8))
+        xpos = np.arange(len(keys))
+        bars = ax.bar(xpos, np.where(ok, vals, base), width=0.6, color=[colors[k] for k in keys])
+        for b, v, good in zip(bars, vals, ok):
+            ax.annotate(PF._num_wide(v) if good else "no damage",
+                        xy=(b.get_x() + b.get_width() / 2, v if good else base),
+                        xytext=(0, 3), textcoords="offset points", ha="center", va="bottom")
+        ax.set_xticks(xpos)
+        ax.set_xticklabels([labels[k] for k in keys])
+        ax.set_ylabel("Life, Miner's rule [years]")
+        ax.set_title(f"Lifetime model: {miner_lives.get('model', p.LIFETIME_MODEL)}", loc="left")
+        if log:
+            ax.set_yscale("log")
+            ax.set_ylim(base, 10 ** (np.log10(top) + 0.08 * np.log10(top / base) + 0.3))
+            if np.log10(top / base) > 3:
+                ax.yaxis.set_major_formatter(LogFormatterMathtext())
+            else:
+                ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+            ax.yaxis.set_minor_formatter(NullFormatter())
+        else:
+            ax.set_ylim(0, 1.15 * top)
+        ax.grid(axis="x", visible=False)
+        return PF._save(fig, fig_dir, "Fig_17_life_Miner", p)
+
+    @staticmethod
     def plot_mc_lives(samples, groups, p, fig_dir):
         """
         Histograms of the Monte Carlo lives (density), one panel each for the IGBT, the diode and
@@ -764,7 +823,8 @@ class Plotting_functions_class:
 
     @staticmethod
     def plot_all(df_profile, p, fig_dir, device=None, energies=None, period=None, zth=None, rainflow=None,
-                 lifetime_curves=None, groups=None, b_lives=None, samples=None, model_results=None):
+                 lifetime_curves=None, groups=None, b_lives=None, samples=None, model_results=None,
+                 miner_lives=None):
         """
         Every figure for which the inputs are given; returns the list of files written.
         A figure that fails is reported and skipped: a plot never stops a run.
@@ -796,6 +856,8 @@ class Plotting_functions_class:
                 jobs.append((PF.plot_mc_lives, (samples, groups, p, fig_dir)))
         if model_results and len(model_results) > 1:
             jobs.append((PF.plot_lifetime_models, (model_results, p, fig_dir)))
+        if miner_lives:
+            jobs.append((PF.plot_miner_life, (miner_lives, p, fig_dir)))
         files = []
         for fn, args in jobs:
             try:

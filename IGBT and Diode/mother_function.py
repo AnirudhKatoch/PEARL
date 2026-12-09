@@ -452,7 +452,8 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
                     period=_period(p, df_profile, op_s, tab, inverse, rip, c),
                     zth=CF.thermal_impedance_curves(net, p), rainflow=rainflow,
                     lifetime_curves=_lifetime_curves(p), groups=groups, b_lives=b_lives, samples=lives,
-                    model_results=model_results)
+                    model_results=model_results,
+                    miner_lives={"model": p.LIFETIME_MODEL, **model_results[p.LIFETIME_MODEL]})
     timing["save and plot"] = time.time() - t
     timing["total"] = time.time() - t_start
 

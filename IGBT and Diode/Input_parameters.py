@@ -178,7 +178,7 @@ class Input_parameters_class:
         self.TJ_ITER_MAX = 20                # [-]
         # Thermal state at the start of the profile: "steady" (steady state of the first sample),
         # "ambient" (cold start) or "periodic" (the profile repeats)                    [ASSUMED]
-        self.THERMAL_INIT = "steady"
+        self.THERMAL_INIT = "periodic"
 
         # =====================================================================
         # 5. Design ambient
