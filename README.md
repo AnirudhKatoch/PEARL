@@ -36,16 +36,19 @@ PEARL/
 ├── Inverter_functions.py      combines the modules into the reliability of the inverter
 ├── requirements.txt
 ├── README.md
+├── LICENSE
+├── NOTICE
+├── CITATION.cff
 ├── DC Link Capacitor/         module: DC-link capacitor bank
 │   ├── main.py                runs this module on its own
 │   ├── Input_parameters.py    every input of the module (component data, models, settings)
 │   ├── Calculation_functions.py
 │   ├── Plotting_function.py
 │   ├── mother_function.py
-│   └── doc/                   documentation of the module
+│   └── docs/                  documentation of the module
 ├── IGBT and Diode/            module: power semiconductors (IGBT and diode)
 │   └── ...                    same files as above
-└── LCL filter/                module: LCL filter (inductors and capacitors)
+└── LCL Filter/                module: LCL filter (inductors and capacitors)
     └── ...                    same files as above
 ```
 
@@ -119,10 +122,7 @@ python main.py
 ```
 
 `RUN` at the top of each module's `main.py` selects the example profile, for instance a single day or a
-sweep of the power factor. The documentation in each module's `doc/` folder describes its models, inputs
-and results.
-
----
+sweep of the power factor.
 
 ---
 
@@ -139,6 +139,7 @@ in detail. Read it before changing a module's input file or adapting it to anoth
 
 The input files (`Input_parameters.py`) also document every value next to its source.
 
+---
 
 ## 📁 Results
 
@@ -151,7 +152,7 @@ Results/<dd.mm.yyyy_hh.mm.ss>/
 │   └── Figures/               unreliability, B_x lives, failure share, life by Miner's rule
 ├── DC Link Capacitor/         results of the module, as when it runs on its own
 ├── IGBT and Diode/
-└── LCL filter/
+└── LCL Filter/
 ```
 
 Tables are saved as `.parquet` files. A module run on its own writes to `Results/<time stamp>/` inside its
@@ -163,24 +164,29 @@ own folder.
 
 The input files shipped with PEARL describe one example: a 1 MVA, 400 V three-phase two-level grid-connected
 inverter with an 800 V DC link and an LCL filter, with every component designed for a life of 20 years at
-rated power, unity power factor and 40 °C ambient. This configuration reproduces the results of the papers
-below. It is a starting point, not a limitation: any rating, component or lifetime model can be set in the
-input files.
+rated power, unity power factor and 40 °C ambient. It is a starting point, not a limitation: any rating,
+component or lifetime model can be set in the input files.
+
+---
+
+## ⚖️ License
+
+PEARL is released under the Apache License 2.0 (see `LICENSE` and `NOTICE`). You are free to use, modify
+and share it, provided the license and the notice are kept with every copy.
 
 ---
 
 ## 📚 How to Cite
 
-PEARL is released under the Apache License 2.0 (see `LICENSE` and `NOTICE`). You are free to use, modify
-and share it. If PEARL contributes to published work, please cite the paper(s) of the module(s) you used.
+If PEARL contributes to published work, please cite the paper(s) of the module(s) you used.
 
 **IGBT–diode module**<br>
 Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime Estimation of IGBT–Diode Power Modules: A Module in PEARL.* 2026 10th International Conference on Power Energy Systems and Applications (ICoPESA), pp. 1–6. https://doi.org/10.1109/ICoPESA70850.2026.11754905
 
-**DC-link capacitor module**  
+**DC-link capacitor module**<br>
 Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime Assessment of DC-Link
 Capacitors in Grid-Connected Converters.* IEEE PES ISGT Europe 2026, Budapest, Hungary.
 Preprint, Zenodo. https://doi.org/10.5281/zenodo.25008304
 
-**LCL filter module**  
+**LCL filter module**<br>
 Citation will be added upon publication.
