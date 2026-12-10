@@ -1,0 +1,8 @@
+PEARL: Power Electronics Age and Reliability
+Copyright 2025-2026 Anirudh Katoch, Technical University of Munich
+
+This product includes software developed by Anirudh Katoch at the Technical University of Munich.
+
+If you use PEARL or any part of it in published work, please cite the paper(s) describing the
+module(s) you used. The references are listed in README.md and CITATION.cff:
+https://github.com/AnirudhKatoch/PEARL
