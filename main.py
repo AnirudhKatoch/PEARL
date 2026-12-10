@@ -73,7 +73,7 @@ OVERRIDES = {"DC-link capacitor": {"MC_SEED": 101},
 # Mission profiles
 # =====================================================================
 
-def rated_day(hours=8760.0):
+def rated_day(hours=24.0):
     """S [VA]: rated apparent power over `hours`."""
     n = int(round(hours * 3600 / SECONDS_PER_SAMPLE))
     return np.full(n, S_RATED)
