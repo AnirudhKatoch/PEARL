@@ -1,6 +1,7 @@
 @echo off
 cd /d D:\PEARL
-git rm -r --cached . -q
+set /p MSG=Commit message:
 git add -A
-git commit -m "Update %date% %time%"
-git push --force
+git commit -m "%MSG%"
+git pull --rebase
+git push

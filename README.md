@@ -1,12 +1,13 @@
 # ⚡ PEARL
 
-PEARL is an open-source Python framework for electro–thermal lifetime assessment of power-electronic converters.
-It integrates electrical loss calculation, dynamic thermal RC-network simulation, and physics-based fatigue modeling 
-into a unified workflow, enabling accurate reliability estimation under realistic mission profiles. Designed for
-research and system-level analysis, PEARL captures the coupled behaviour of electrical loading, thermal cycling, and 
-degradation mechanisms that govern wear-out in modern power-converter hardware. The framework provides a reproducible, 
-extensible environment for studying lifetime impacts of grid services, reactive-power operation, control strategies,
-and device-level design decisions, helping bridge the gap between practical converter operation and rigorous 
+PEARL (Power Electronics Age and Reliability) is an open-source Python framework for electro–thermal lifetime
+assessment of power-electronic converters. It integrates electrical loss calculation, dynamic thermal
+RC-network simulation, and physics-based fatigue modeling into a unified workflow, enabling accurate
+reliability estimation under realistic mission profiles. Designed for research and system-level analysis,
+PEARL captures the coupled behaviour of electrical loading, thermal cycling, and degradation mechanisms that
+govern wear-out in modern power-converter hardware. The framework provides a reproducible, extensible
+environment for studying lifetime impacts of grid services, reactive-power operation, control strategies,
+and device-level design decisions, helping bridge the gap between practical converter operation and rigorous
 reliability evaluation.
 
 ---
@@ -28,28 +29,29 @@ Supervisor: Prof. Dr. Thomas Hamacher<br>
 
 PEARL consists of independent component modules and an inverter level that combines them. Each module can be
 run on its own or as part of the inverter, and every module can be adapted to other components, ratings and
-lifetime models through its own input file.
+lifetime models through its own input file. All source code is in `src/`.
 
 ```
 PEARL/
-├── main.py                    runs the inverter: all selected modules on one mission profile
-├── Inverter_functions.py      combines the modules into the reliability of the inverter
-├── requirements.txt
 ├── README.md
-├── LICENSE
-├── NOTICE
+├── LICENSE.txt                    Apache License 2.0
+├── NOTICE.txt                     copyright and citation notice
 ├── CITATION.cff
-├── DC Link Capacitor/         module: DC-link capacitor bank
-│   ├── main.py                runs this module on its own
-│   ├── Input_parameters.py    every input of the module (component data, models, settings)
-│   ├── Calculation_functions.py
-│   ├── Plotting_function.py
-│   ├── mother_function.py
-│   └── docs/                  documentation of the module
-├── IGBT and Diode/            module: power semiconductors (IGBT and diode)
-│   └── ...                    same files as above
-└── LCL Filter/                module: LCL filter (inductors and capacitors)
-    └── ...                    same files as above
+├── requirements.txt
+└── src/
+    ├── main.py                    runs the inverter: all selected modules on one mission profile
+    ├── Inverter_functions.py      combines the modules into the reliability of the inverter
+    ├── DC Link Capacitor/         module: DC-link capacitor bank
+    │   ├── main.py                runs this module on its own
+    │   ├── Input_parameters.py    every input of the module (component data, models, settings)
+    │   ├── Calculation_functions.py
+    │   ├── Plotting_function.py
+    │   ├── mother_function.py
+    │   └── docs/                  documentation of the module
+    ├── IGBT and Diode/            module: power semiconductors (IGBT and diode)
+    │   └── ...                    same files as above
+    └── LCL Filter/                module: LCL filter (inductors and capacitors)
+        └── ...                    same files as above, plus LCL_filter_design.py
 ```
 
 ---
@@ -59,6 +61,8 @@ PEARL/
 **Requirements:** Python 3.13 or later and the packages in `requirements.txt`.
 
 ```
+git clone https://github.com/AnirudhKatoch/PEARL.git
+cd PEARL
 python -m venv PEARL_env
 PEARL_env\Scripts\activate          (Windows)
 source PEARL_env/bin/activate       (Linux, macOS)
@@ -75,11 +79,11 @@ Miner's rule, the Monte Carlo B_x life of every component group and of the whole
 each group in the inverter failures.
 
 ```
-cd PEARL
+cd PEARL/src
 python main.py
 ```
 
-The inputs at the top of `main.py` are:
+The inputs at the top of `src/main.py` are:
 
 | Setting              | Meaning                                                                      |
 |----------------------|------------------------------------------------------------------------------|
@@ -93,6 +97,7 @@ The inputs at the top of `main.py` are:
 | `VDC`                | DC-link voltage [V]                                                          |
 | `VG_LL`              | grid line-to-line voltage, rms [V]                                           |
 | `SECONDS_PER_SAMPLE` | duration of one sample of the profile [s]                                    |
+| `DRIFT`              | parameter drift of the components with their damage, in every module (`True` / `False`) |
 | `OVERRIDES`          | inputs of a module replaced for this run only, e.g. the Monte Carlo seed     |
 
 A module set to `False` is not run and its units are left out of the inverter. The rated values in `main.py`
@@ -107,8 +112,8 @@ ambient temperature and both voltages.
 
 **Components and models.** Everything that describes the hardware and the physics is set in the
 `Input_parameters.py` of each module: datasheet values, number of units, thermal network, lifetime model,
-design life, Monte Carlo settings and the B_x percentile. Replacing these values evaluates another converter
-with the same workflow.
+design life, parameter drift, Monte Carlo settings and the B_x percentile. Replacing these values evaluates
+another converter with the same workflow.
 
 ---
 
@@ -117,7 +122,7 @@ with the same workflow.
 Each module runs on its own from its folder:
 
 ```
-cd "PEARL/IGBT and Diode"
+cd "PEARL/src/IGBT and Diode"
 python main.py
 ```
 
@@ -133,9 +138,9 @@ in detail. Read it before changing a module's input file or adapting it to anoth
 
 | Module | Documentation | Covers |
 |---|---|---|
-| DC-link capacitor | [DC Link Capacitor.pdf](DC%20Link%20Capacitor/docs/DC%20Link%20Capacitor.pdf) | ripple current, hot-spot temperature, lifetime model, Monte Carlo reliability of the bank |
-| IGBT and diode | [IGBT and Diode power module.pdf](IGBT%20and%20Diode/docs/IGBT%20and%20Diode%20power%20module.pdf) | losses, thermal network, power-cycling lifetime models, Monte Carlo reliability of the switches |
-| LCL filter | [LCL Filter.pdf](LCL%20Filter/docs/LCL%20Filter.pdf) | filter design, inductor and capacitor losses, insulation and capacitor ageing, reliability of the filter |
+| DC-link capacitor | [DC Link Capacitor.pdf](src/DC%20Link%20Capacitor/docs/DC%20Link%20Capacitor.pdf) | ripple current, hot-spot temperature, lifetime model, parameter drift, Monte Carlo reliability of the bank |
+| IGBT and diode | [IGBT and Diode power module.pdf](src/IGBT%20and%20Diode/docs/IGBT%20and%20Diode%20power%20module.pdf) | losses, thermal network, power-cycling lifetime models, parameter drift, Monte Carlo reliability of the switches |
+| LCL filter | [LCL Filter.pdf](src/LCL%20Filter/docs/LCL%20Filter.pdf) | filter design, inductor and capacitor losses, insulation and capacitor ageing, parameter drift, reliability of the filter |
 
 The input files (`Input_parameters.py`) also document every value next to its source.
 
@@ -143,10 +148,10 @@ The input files (`Input_parameters.py`) also document every value next to its so
 
 ## 📁 Results
 
-Every inverter run writes one folder named after its start time:
+Every inverter run writes one folder named after its start time in `src/Results/`:
 
 ```
-Results/<dd.mm.yyyy_hh.mm.ss>/
+src/Results/<dd.mm.yyyy_hh.mm.ss>/
 ├── Inverter/
 │   ├── Dataframes/            inverter, component groups, Monte Carlo lives, rating checks, module inputs
 │   └── Figures/               unreliability, B_x lives, failure share, life by Miner's rule
@@ -171,17 +176,25 @@ component or lifetime model can be set in the input files.
 
 ## ⚖️ License
 
-PEARL is released under the Apache License 2.0 (see `LICENSE` and `NOTICE`). You are free to use, modify
-and share it, provided the license and the notice are kept with every copy.
+PEARL is released under the Apache License 2.0 (see [`LICENSE.txt`](LICENSE.txt) and
+[`NOTICE.txt`](NOTICE.txt)). You are free to use, modify and share it, provided the license and the notice
+are kept with every copy.
 
 ---
 
 ## 📚 How to Cite
 
-If PEARL contributes to published work, please cite the paper(s) of the module(s) you used.
+If PEARL contributes to published work, please cite the software and the paper(s) of the module(s) you used.
+The same references are in [`CITATION.cff`](CITATION.cff); GitHub shows them under "Cite this repository".
+
+**Software**<br>
+Katoch, A., Hamacher, T., & Pant, P. (2026). *PEARL: Power Electronics Age and Reliability* (Version 1.0.0)
+[Software]. Zenodo. https://doi.org/10.5281/zenodo.XXXXXXX
 
 **IGBT–diode module**<br>
-Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime Estimation of IGBT–Diode Power Modules: A Module in PEARL.* 2026 10th International Conference on Power Energy Systems and Applications (ICoPESA), pp. 1–6. https://doi.org/10.1109/ICoPESA70850.2026.11754905
+Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime Estimation of IGBT–Diode Power
+Modules: A Module in PEARL.* 2026 10th International Conference on Power Energy Systems and Applications
+(ICoPESA), pp. 1–6. https://doi.org/10.1109/ICoPESA70850.2026.11754905
 
 **DC-link capacitor module**<br>
 Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime Assessment of DC-Link
