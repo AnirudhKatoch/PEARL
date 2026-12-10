@@ -188,9 +188,9 @@ are kept with every copy.
 If PEARL contributes to published work, please cite the software and the paper(s) of the module(s) you used.
 The same references are in [`CITATION.cff`](CITATION.cff); GitHub shows them under "Cite this repository".
 
-**Software**<br>
-Katoch, A., Hamacher, T., & Pant, P. (2026). *PEARL: Power Electronics Age and Reliability* (Version 1.0.0)
-[Software]. Zenodo. https://doi.org/10.5281/zenodo.XXXXXXX
+**PEARL (framework)**<br>
+Citation of the SoftwareX article will be added upon publication. Until then, please cite the
+module paper(s) below.
 
 **IGBT–diode module**<br>
 Katoch, A., Hamacher, T., & Pant, P. (2026). *An Open-Source Tool for Lifetime Estimation of IGBT–Diode Power
