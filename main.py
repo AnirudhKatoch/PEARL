@@ -48,8 +48,8 @@ FOLDERS = {"DC-link capacitor": "DC Link Capacitor",
            "LCL filter":        "LCL Filter"}
 
 S_RATED            = 1e6     # [VA] must match the Input_parameters of the modules
-PF                 = 1     # [-]  power factor, constant over the profile, 0 ... 1
-PF_MODE            = "inductive"   # "inductive" (Q < 0, absorbed) or "capacitive" (Q > 0, injected); no effect at PF = 1
+PF                 = 0     # [-]  power factor, constant over the profile, 0 ... 1
+PF_MODE            = "capacitive"   # "inductive" (Q < 0, absorbed) or "capacitive" (Q > 0, injected); no effect at PF = 1
 T_AMB              = 25.0    # [°C] ambient temperature, constant over the profile (40 °C = design ambient)
 VDC                = 800.0   # [V]  DC-link voltage
 VG_LL              = 400.0   # [V]  grid line-to-line voltage (rms)

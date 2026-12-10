@@ -15,8 +15,8 @@ still run on their own.
     inverter         all units in series, any unit ends the inverter                       [Mad] Eq. (19)
                          R_inv(t) = prod_k R_k(t)^n_k
                          DC-link cans (8), switches (6, IGBT + diode), L1 (3), filter cans (6), L2 (3)
-                     B_x from the Weibull fits of the modules and, as a check, from their Monte Carlo
-                     samples; the share of the inverter failures caused by each group
+                     B_x of the inverter from the Weibull fits of the groups (fitted by each module
+                     to its Monte Carlo lives); the share of the inverter failures caused by each group
     results          Results/<time stamp>/Inverter/Dataframes and Figures
 
 Units: lifetimes in years, temperatures in °C.
@@ -64,12 +64,9 @@ SHARED_INPUTS = ("S_RATED", "VG_LL_RATED", "VDC_RATED", "F_GRID", "FSW", "N_PHAS
 # Inputs that may differ but are reported
 REPORTED_INPUTS = ("T_AMB_DESIGN", "MC_RUNS", "MC_SIGMA")
 
-SYSTEM_MC_RUNS = 100_000               # [-] inverters drawn from the module samples (check of the Weibull result)
-SYSTEM_SEED    = 7                     # [-]
-
 # Group colours (Okabe-Ito); L1, C and L2 as in the LCL filter module
 COLORS = {"DC-link can": "#CC79A7", "Switch": "#E69F00", "L1": "#0072B2", "Filter can": "#D55E00",
-          "L2": "#009E73", "Inverter": "#000000", "Inverter, samples": "#808080"}
+          "L2": "#009E73", "Inverter": "#000000"}
 FIG_FORMAT, FIG_DPI, FONT_SIZE, FIG_WIDTH = "png", 300, 15, 6.4
 FONT_FAMILY = ["Calibri", "Carlito", "Arial", "DejaVu Sans"]
 
@@ -222,35 +219,14 @@ def b_life_weibull(groups, x):
     return float(np.exp(brentq(f, lo, hi, xtol=1e-12)))
 
 
-def sample_inverters(groups, runs, seed):
+def inverter_reliability(groups, x):
     """
-    Monte Carlo inverters from the module samples: every inverter draws n_k lives of each group from
-    that group's samples (with replacement) and fails with the first. Returns (inverter lives [years],
-    index of the group that failed first).
-    """
-    rng = np.random.default_rng(seed)
-    first = np.full((runs, len(groups)), np.inf)
-    for k, g in enumerate(groups):
-        s = g["samples"][np.isfinite(g["samples"])]
-        if s.size:
-            first[:, k] = rng.choice(s, size=(runs, g["n"]), replace=True).min(axis=1)
-    life = first.min(axis=1)
-    return life, np.argmin(first, axis=1)
-
-
-def inverter_reliability(groups, x, runs=SYSTEM_MC_RUNS, seed=SYSTEM_SEED):
-    """
-    B_x of every group and of the inverter, Weibull and samples, failure shares, Miner lives.
-    Share of the failures at B_x of the inverter:
-        Weibull   n_k (t/eta_k)^beta_k / sum_j n_j (t/eta_j)^beta_j     (cumulative hazard)
-        samples   group that failed first, among the inverters failed by B_x
+    B_x of every group and of the inverter from the Weibull fits, failure shares, Miner lives.
+    Share of the inverter failures at B_x caused by group k (cumulative hazard):
+        n_k (t/eta_k)^beta_k / sum_j n_j (t/eta_j)^beta_j,   t = B_x of the inverter
     """
     bx = f"B{x:g}"
     B_inv = b_life_weibull(groups, x)
-    life, first = sample_inverters(groups, runs, seed)
-    fin = np.isfinite(life)
-    B_inv_s = np.percentile(life[fin], x) if fin.mean() > x / 100.0 else np.inf
-    early = life <= B_inv_s
     H = np.array([float(_cum_hazard(B_inv, g)) for g in groups]) if np.isfinite(B_inv) else np.zeros(len(groups))
 
     rows = {}
@@ -262,28 +238,22 @@ def inverter_reliability(groups, x, runs=SYSTEM_MC_RUNS, seed=SYSTEM_SEED):
             "MC eta of one unit [years]": g["eta"], "MC beta [-]": g["beta"],
             f"MC {bx} of one unit [years]": g["eta"] * (-np.log(1 - x / 100)) ** (1 / g["beta"]) if fin_g else np.inf,
             f"MC {bx} of the group [years]": b_life_weibull([g], x),
-            f"Share of the failures at {bx}, Weibull [%]": 100 * H[k] / H.sum() if H.sum() > 0 else np.nan,
-            f"Share of the failures at {bx}, samples [%]": 100 * np.mean(first[early] == k) if early.any() else np.nan,
+            f"Share of the failures at {bx} [%]": 100 * H[k] / H.sum() if H.sum() > 0 else np.nan,
         }
     df_groups = pd.DataFrame(rows).T
     for c in df_groups.columns.drop("module"):
         df_groups[c] = df_groups[c].astype(float)
     miner = min(g["miner"] for g in groups)
-    weakest = df_groups[f"Share of the failures at {bx}, Weibull [%]"].astype(float)
+    weakest = df_groups[f"Share of the failures at {bx} [%]"].astype(float)
     summary = {
         "groups included": ", ".join(f"{g['n']} x {g['group']}" for g in groups),
         "units in series [-]": sum(g["n"] for g in groups),
         "Life, Miner [years]": miner,
         "Miner life set by": min(groups, key=lambda g: g["miner"])["group"],
         f"MC {bx} inverter [years]": B_inv,
-        f"MC {bx} inverter from samples [years]": B_inv_s,
         f"Weakest group at {bx}": weakest.idxmax() if weakest.notna().any() else "none",
-        "MC inverter median [years]": float(np.median(life[fin])) if fin.any() else np.inf,
-        "System MC runs [-]": runs,
     }
-    df_lives = pd.DataFrame({"life of one inverter [years]": life,
-                             "group that failed first": np.array([g["group"] for g in groups])[first]})
-    return df_groups, pd.Series(summary, name="Inverter"), df_lives
+    return df_groups, pd.Series(summary, name="Inverter")
 
 
 # =====================================================================
@@ -356,13 +326,13 @@ def plot_unreliability(groups, B_inv, x, fig_dir, title):
 
 
 def plot_b10(df_groups, summary, x, fig_dir, title):
-    """B_x of every group (n units in series), of the inverter (Weibull) and of the inverter from the samples."""
+    """B_x of every group (n units in series) and of the inverter."""
     bx = f"B{x:g}"
-    names = list(df_groups.index) + ["Inverter", "Inverter, samples"]
+    names = list(df_groups.index) + ["Inverter"]
     vals = np.array(list(df_groups[f"MC {bx} of the group [years]"].astype(float))
-                    + [summary[f"MC {bx} inverter [years]"], summary[f"MC {bx} inverter from samples [years]"]], float)
+                    + [summary[f"MC {bx} inverter [years]"]], float)
     labels = [f"{int(df_groups.at[n, 'units in the inverter [-]'])} x\n{n}" for n in df_groups.index] \
-        + ["Inverter", "Inverter,\nMC samples"]
+        + ["Inverter"]
     ok = np.isfinite(vals) & (vals > 0)
     top, low = (vals[ok].max(), vals[ok].min()) if ok.any() else (1.0, 1.0)
     log = ok.any() and top / low > 20.0
@@ -388,26 +358,22 @@ def plot_b10(df_groups, summary, x, fig_dir, title):
 
 
 def plot_failure_share(df_groups, x, fig_dir, title):
-    """Share of the inverter failures at B_x caused by each group, Weibull and samples."""
+    """Share of the inverter failures at B_x caused by each group (cumulative hazard of the Weibull fits)."""
     bx = f"B{x:g}"
     names = list(df_groups.index)
-    w = df_groups[f"Share of the failures at {bx}, Weibull [%]"].astype(float).to_numpy()
-    s = df_groups[f"Share of the failures at {bx}, samples [%]"].astype(float).to_numpy()
+    v = df_groups[f"Share of the failures at {bx} [%]"].astype(float).to_numpy()
     fig, ax = plt.subplots(figsize=(1.2 * FIG_WIDTH, 4.8))
     xpos = np.arange(len(names))
-    for off, v, hatch, lab in ((-0.2, w, None, "Weibull"), (0.2, s, "//", "Monte Carlo samples")):
-        bars = ax.bar(xpos + off, np.nan_to_num(v), width=0.38, color=[COLORS.get(n, "grey") for n in names],
-                      hatch=hatch, edgecolor="white", label=lab)
-        for b, val in zip(bars, v):
-            ax.annotate(f"{val:.0f} %" if np.isfinite(val) else "n.a.", xy=(b.get_x() + b.get_width() / 2,
-                        np.nan_to_num(val)), xytext=(0, 3), textcoords="offset points", ha="center",
-                        va="bottom", fontsize=FONT_SIZE - 3)
+    bars = ax.bar(xpos, np.nan_to_num(v), width=0.6, color=[COLORS.get(n, "grey") for n in names])
+    for b, val in zip(bars, v):
+        txt = "n.a." if not np.isfinite(val) else f"{val:.0f} %" if val >= 1 or val == 0 else "< 1 %"
+        ax.annotate(txt, xy=(b.get_x() + b.get_width() / 2, np.nan_to_num(val)), xytext=(0, 3),
+                    textcoords="offset points", ha="center", va="bottom")
     ax.set_xticks(xpos)
     ax.set_xticklabels(names)
     ax.set_ylabel(f"Share of the inverter\nfailures at {bx} [%]")
     ax.set_ylim(0, 110)
     ax.set_title(title, loc="left", fontsize=FONT_SIZE - 1)
-    ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
     ax.grid(axis="x", visible=False)
     return _save(fig, fig_dir, "Fig_03_failure_share")
 
@@ -518,7 +484,7 @@ def run_inverter(P, Q, T_amb, seconds_per_sample, VG_LL, VDC, folders, run, over
     missing = [g["group"] for g in groups if g["samples"].size == 0]
     if missing:
         raise ValueError(f"No Monte Carlo lives for {missing}: MONTE_CARLO must be True in every module.")
-    df_groups, summary, df_lives = inverter_reliability(groups, x)
+    df_groups, summary = inverter_reliability(groups, x)
     excluded = [k for k in GROUP_READERS if k not in keys]
     title = "Inverter" if not excluded else f"Inverter without {', '.join(excluded)}"
     summary["modules not included"] = ", ".join(excluded) if excluded else "none"
@@ -526,22 +492,21 @@ def run_inverter(P, Q, T_amb, seconds_per_sample, VG_LL, VDC, folders, run, over
     df_summary = summary.to_frame()
     df_checks = pd.concat(checks, ignore_index=True)
 
-    frames = {"df_1_inverter": df_summary, "df_2_groups": df_groups, "df_3_MC_lives": df_lives,
-              "df_4_rating_checks": df_checks, "df_5_module_inputs": df_inputs}
+    frames = {"df_1_inverter": df_summary, "df_2_groups": df_groups, "df_3_rating_checks": df_checks,
+              "df_4_module_inputs": df_inputs}
     for name, df in frames.items():
-        out = df.astype(str) if name in ("df_1_inverter", "df_5_module_inputs") else df   # mixed text and numbers
+        out = df.astype(str) if name in ("df_1_inverter", "df_4_module_inputs") else df   # mixed text and numbers
         out.to_parquet(os.path.join(df_dir, f"{name}.parquet"),
-                       index=name in ("df_1_inverter", "df_2_groups", "df_5_module_inputs"))
+                       index=name in ("df_1_inverter", "df_2_groups", "df_4_module_inputs"))
     plot_all(groups, df_groups, summary, x, fig_dir, title)
 
     # Summary
     print(f"\n{'#' * 70}\n# {title}\n{'#' * 70}")
     show = ["units in the inverter [-]", "Life of one unit, Miner [years]", "MC beta [-]",
-            f"MC {bx} of the group [years]", f"Share of the failures at {bx}, Weibull [%]"]
+            f"MC {bx} of the group [years]", f"Share of the failures at {bx} [%]"]
     print(df_groups[show].apply(pd.to_numeric).map(lambda v: f"{v:.4g}").to_string())
     print(f"\n{title}: {summary['groups included']} in series ({summary['units in series [-]']} units)")
-    print(f"  {bx} {summary[f'MC {bx} inverter [years]']:.4g} years "
-          f"(from the samples {summary[f'MC {bx} inverter from samples [years]']:.4g} years), "
+    print(f"  {bx} {summary[f'MC {bx} inverter [years]']:.4g} years, "
           f"weakest group: {summary[f'Weakest group at {bx}']}")
     print(f"  Life by Miner's rule {summary['Life, Miner [years]']:.4g} years, set by {summary['Miner life set by']}")
     bad = df_checks[df_checks["samples [-]"] > 0]
