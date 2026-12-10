@@ -37,7 +37,7 @@ T_AMB              = 40.0        # [°C] ambient of the sweep
 HOURS              = 1.0         # [h]  length of each scenario
 SECONDS_PER_SAMPLE = 60.0        # [s]  one sample per minute
 PF_STEP            = 0.1         # [-]
-T_AMB_RATED_DAY    = 25.0        # [°C] ambient of the rated day (the design ambient T_AMB_DESIGN)
+T_AMB_RATED_DAY    = 40.0        # [°C] ambient of the rated day (the design ambient T_AMB_DESIGN)
 HOURS_RATED_DAY    = 24.0        # [h]  length of the rated day
 
 

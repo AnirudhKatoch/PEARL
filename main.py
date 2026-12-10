@@ -15,11 +15,17 @@ Inputs
 and the duration of one sample, SECONDS_PER_SAMPLE. All other inputs are in the Input_parameters.py
 of each module.
 
+Parameter drift: DRIFT switches the drift on or off in every module at once. Which parameters drift and
+by how much at the end of life is set in each module (DRIFT_PARAMETERS in its Input_parameters.py):
+    DC Link Capacitor   ESR, C (R_TH)
+    IGBT and Diode      V_CE, V_F, R_TH (the heat sink keeps the value sized for the new device)
+    LCL Filter          C, R_S (R_TH) of the filter capacitors
+
 Results: Results/<time stamp>/
     Inverter/            inverter tables and figures
     DC Link Capacitor/   results of the module, as when it runs on its own
     IGBT and Diode/
-    LCL filter/
+    LCL Filter/
 
 Profiles of S, chosen with RUN:
 "pv_day"     one-day PV profile (illustrative, made-up data, the bell of the modules' PV day)
@@ -48,12 +54,13 @@ FOLDERS = {"DC-link capacitor": "DC Link Capacitor",
            "LCL filter":        "LCL Filter"}
 
 S_RATED            = 1e6     # [VA] must match the Input_parameters of the modules
-PF                 = 0     # [-]  power factor, constant over the profile, 0 ... 1
+PF                 = 1     # [-]  power factor, constant over the profile, 0 ... 1
 PF_MODE            = "capacitive"   # "inductive" (Q < 0, absorbed) or "capacitive" (Q > 0, injected); no effect at PF = 1
 T_AMB              = 25.0    # [°C] ambient temperature, constant over the profile (40 °C = design ambient)
 VDC                = 800.0   # [V]  DC-link voltage
 VG_LL              = 400.0   # [V]  grid line-to-line voltage (rms)
 SECONDS_PER_SAMPLE = 60.0    # [s]  one sample per minute
+DRIFT              = True   # [-]  True: parameter drift in every module (settings in each Input_parameters.py)
 
 # Inputs replaced in one module only. Distinct Monte Carlo seeds keep the random numbers of the
 # modules independent (the DC-link and the LCL filter capacitors use seed 2 on their own).
@@ -66,7 +73,7 @@ OVERRIDES = {"DC-link capacitor": {"MC_SEED": 101},
 # Mission profiles
 # =====================================================================
 
-def rated_day(hours=24.0):
+def rated_day(hours=8760.0):
     """S [VA]: rated apparent power over `hours`."""
     n = int(round(hours * 3600 / SECONDS_PER_SAMPLE))
     return np.full(n, S_RATED)
@@ -115,9 +122,11 @@ if __name__ == "__main__":
         common = {"S_OFF": 0.01 * S_RATED}          # inverter disconnected at night
     else:
         raise ValueError("RUN must be 'rated_day' or 'pv_day'.")
+    common["DRIFT"] = DRIFT
     P, Q = split_power(S, PF, PF_MODE)
     print(f"Mission profile '{RUN}': {len(S)} samples of {SECONDS_PER_SAMPLE:g} s, "
-          f"pf {PF:g}{'' if PF == 1.0 else ' ' + PF_MODE}, T_amb {T_AMB:g} °C, VDC {VDC:g} V, VG_LL {VG_LL:g} V")
+          f"pf {PF:g}{'' if PF == 1.0 else ' ' + PF_MODE}, T_amb {T_AMB:g} °C, VDC {VDC:g} V, VG_LL {VG_LL:g} V, "
+          f"drift {'on' if DRIFT else 'off'}")
 
     results = run_inverter(P, Q, T_AMB, SECONDS_PER_SAMPLE, VG_LL, VDC, FOLDERS, run,
                            overrides=OVERRIDES, common_overrides=common)

@@ -325,6 +325,9 @@ class Input_parameters_class:
         #           -> R_th,ha 9.53 K/kW, T_vj IGBT 169.9 °C at the ripple peak (5 K below TVJ_OP_MAX)
         #   "tj":   the hottest junction reaches TJ_DESIGN = 150 °C
         #           -> R_th,ha 6.95 K/kW, switch life 50.9 years
+        # The heat sink is sized once, with the new device. Parameter drift (section 11b) changes the device,
+        # never the heat sink: every drift state keeps this R_th,ha. To hold the heat sink fixed also when
+        # other inputs change (FSW, lifetime model, ...), give its value, e.g. R_TH_HA = 9.5304e-3.
         self.HEAT_SINK_SIZING = "life"       # [-]   "life" or "tj"                                 [20-YEAR DESIGN]
         self.R_TH_HA   = None                # [K/W] heat sink to ambient, per module
         self.TJ_DESIGN = 150.0               # [°C]  design junction temperature for "tj", 25 K below TVJ_OP_MAX [ASSUMED]
@@ -402,6 +405,33 @@ class Input_parameters_class:
         self.MC_CHUNK     = 2_000_000        # [-] largest array (MC runs x cycle cells) held at once, memory only
         self.HOURS_PER_YEAR = 8760.0         # [h]
         self.B_PERCENT    = 10.0             # [%] B_x lifetime reported (B10)
+
+        # 11b. Parameter drift                                                                  [AN21]
+        # The device ages while it is used: bond-wire lift-off and metallisation ageing raise the on-state
+        # voltage, solder and TIM fatigue raise the thermal resistance. Every drifting parameter follows the
+        # damage D of the device (0 new, 1 end of life by Miner's rule):
+        #     p(D) = p0 (1 + eol D^m)
+        # eol is the change at the end of life, m the shape (1 = linear in D). The power-cycling curves count
+        # a device as failed when V_CE (V_F) or R_th has risen by 20 %, so eol = +0.20 lets the drift reach
+        # the failure criterion of the lifetime model at D = 1.                       [AN21], m = 1 [ASSUMED]
+        #   V_CE   IGBT on-state voltage, every point of VCE_POINTS (V_CE0 and r_CE alike)
+        #   V_F    diode forward voltage, every point of VF_POINTS (V_F0 and r_F alike)
+        #   R_TH   junction to heat sink, every Foster r_i of the IGBT and the diode (tau_i unchanged)
+        # The criterion is V_CE OR R_th: with all three on, both reach +20 % together (the pessimistic case).
+        # Under 50 Hz cycles (t_on 10 ms) the bond wires usually fail first; R_TH off is then the other case.
+        # The heat sink is not part of the device and keeps R_th,ha of section 8b.
+        # The device that limits the switch (shorter life without drift) sets the drift state D of the
+        # switch; IGBT and diode are both taken at this D, and the other device collects its damage along the
+        # same path in time. They couple only through the heat sink.                       [ASSUMED]
+        self.DRIFT = True                   # [-] True: lives with drift (switch each parameter below)
+        self.DRIFT_PARAMETERS = {
+            "V_CE": {"on": True, "eol": +0.20, "m": 1.0},   # [AN21]
+            "V_F":  {"on": True, "eol": +0.20, "m": 1.0},   # [AN21]
+            "R_TH": {"on": True, "eol": +0.20, "m": 1.0},   # [AN21]
+        }
+        self.DRIFT_STEPS  = 20               # [-] damage steps of the life with drift (midpoint rule)
+        self.DRIFT_LEVELS = 5                # [-] device states solved, D = 0 ... 1; ln(life) and T_vj
+                                             #     linear in D between them
 
         # =====================================================================
         # 12. Figures

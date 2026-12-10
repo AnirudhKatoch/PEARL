@@ -20,6 +20,9 @@ and voltages from the linear circuit at every harmonic (periodic steady state of
 sample). The transformer is not modelled: P and Q are defined at the grid-side terminals
 of L2, behind an ideal grid with an optional series impedance (L_GRID, R_GRID).
 The lifetimes of the samples are combined with Miner's rule.
+Drift (optional, section 8b): the capacitor parameters change with the damage D of the can (0 new,
+1 end of life), p(D) = p0 (1 + DRIFT_EOL D^m). The capacitance is part of the filter, so its drift
+also changes the currents of L1 and L2 and how fast they age.
 
 Sign convention (as in the DC-link capacitor module of PEARL):
     Q > 0 capacitive (Q injected), Q < 0 inductive (Q absorbed).
@@ -66,7 +69,6 @@ Sources
 import os
 import numpy as np
 
-
 class Input_parameters_class:
 
     def __init__(self, P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None, VDC_in=None):
@@ -97,6 +99,7 @@ class Input_parameters_class:
         # =====================================================================
         # 2. Inverter and grid
         # =====================================================================
+
         self.S_RATED         = 1e6          # [VA]  rated apparent power of the inverter
         self.VG_LL_RATED     = 400.0        # [V]   rated grid line-to-line voltage (rms) at the filter terminals
         self.F_GRID          = 50.0         # [Hz]  grid frequency
@@ -120,6 +123,7 @@ class Input_parameters_class:
         # =====================================================================
         # 3. LCL filter
         # =====================================================================
+
         # 3a. Design inputs of LCL_filter_design_function                          [Han19]
         self.DESIGN = {
             "current_ripple_limit": 0.30,    # [-] inverter-side ripple, fraction of the rated current (0.2 ... 0.3) [Han19]
@@ -356,6 +360,32 @@ class Input_parameters_class:
             0.9: {"T": np.array([85]),
                   "L": np.array([2.1]) * 1e5},
         }
+
+        # 8b. Parameter drift of the capacitors
+        # The parameters of a can change as it ages, following its damage D (D = 0 new, D = 1 end of life
+        # by the lifetime model above):
+        #     p(D) = p0 (1 + eol D^m)
+        # eol is the relative change at the end of life and m the shape (1 linear, > 1 most of the drift
+        # near the end of life). The life of a can with drift is the sum over damage steps of its life
+        # with the parameters held at each step, L = sum_k dD L(D_k), D_k the midpoints of DRIFT_STEPS
+        # steps of dD = 1 / DRIFT_STEPS; without drift this is the life of Miner's rule.         [Min45]
+        #   C     capacitance, the end-of-life criterion of the lifetime curves, 3 % drop     [IEC61071], [B3237X] p.3.
+        #         C is part of the filter: its drift changes the currents and voltages of the whole filter,
+        #         so L1 and L2 age along the path of the capacitors (they keep no drift of their own).
+        #   R_S   series resistance, the resistive loss I^2 R_s                               [ASSUMED]
+        #   R_TH  hot spot to ambient; off: the thermal path of the can is not expected to age  [ASSUMED]
+        # The inductors have no drift parameter: their end of life is the insulation ageing of section 7g.
+        # The filter is solved electrically and thermally at DRIFT_LEVELS capacitor states between D = 0
+        # and D = 1, linear in between. The rated point (section 4) stays the new filter, so K_CAL still
+        # gives 20 years there; the profile figures and rating checks show the new filter.
+        self.DRIFT = True                 # [-] master switch: True = the capacitor parameters drift
+        self.DRIFT_PARAMETERS = {
+            "C":    {"on": True,  "eol": -0.03, "m": 1.0},   # [-] -3 % at end of life      [IEC61071], [B3237X] p.3
+            "R_S":  {"on": True,  "eol": +0.20, "m": 1.0},   # [-] +20 % at end of life     [ASSUMED]
+            "R_TH": {"on": False, "eol": +0.00, "m": 1.0},   # [-]                          [ASSUMED]
+        }
+        self.DRIFT_STEPS  = 20             # [-] damage steps from new to end of life (midpoint rule)
+        self.DRIFT_LEVELS = 3              # [-] capacitor states solved (D = 0, 0.5, 1 for 3), linear in between
 
         # =====================================================================
         # 9. Lifetime over the profile and reliability

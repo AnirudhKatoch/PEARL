@@ -8,6 +8,7 @@ Runs the LCL filter lifetime and reliability module of PEARL over one mission pr
     operating points           samples with the same rounded P, Q, VG_LL, VDC, T_amb solved once; every
                                P, Q, VG_LL, VDC solved electrically once, then every ambient of it thermally
     lifetime                   Miner's rule over the profile, per component (with and without harmonics)
+    drift (optional)           the filter solved at a few capacitor states; cans and inductors age along them
     reliability                Monte Carlo over the whole profile, Weibull, groups and the whole filter
     results                    Results/<time stamp>/Dataframes (parquet) and Results/<time stamp>/Figures
 
@@ -157,8 +158,30 @@ def _rating_checks(p, res):
     return pd.DataFrame({"samples [-]": {k: int(w[v.fillna(False).to_numpy(bool)].sum()) for k, v in checks.items()}})
 
 
-def _lifetime_and_reliability(p, res, kc, m):
-    """Miner's rule and Monte Carlo per component; groups and the whole filter."""
+def _drift(p, points, pq, designs, ref, kc, m, res):
+    """
+    Capacitor drift: the operating points solved again with the cans at the damage levels
+    (drift_levels, level 0 is res), then the lives along the path of the cans (drift_lifetime).
+    """
+    levels = CF.drift_levels(p)
+    states = [res]
+    for D in levels[1:]:
+        q, mq = CF.drift_state(p, m, D)
+        print(f"Drift state of the cans D = {D:g}: C x {q.CAPACITOR_RATING / p.CAPACITOR_RATING:.4g}, "
+              f"R_s x {q.RS_20 / p.RS_20:.4g}, R_th x {mq['Rth'] / m['Rth']:.4g}")
+        states.append(_evaluate_points(q, points, pq, designs, ref, kc, mq))
+    T = {n: np.array([st[f"{n} | T_hs [°C]"].to_numpy(float) for st in states]) for n in COMPONENTS}
+    V = np.array([st["C | V_rms / V_RMS [-]"].to_numpy(float) for st in states])
+    return CF.drift_lifetime(levels, T, V, res["count"].to_numpy(float), res["T_amb [°C]"].to_numpy(float),
+                             kc, m, p)
+
+
+def _lifetime_and_reliability(p, res, kc, m, drift=None):
+    """
+    Miner's rule and Monte Carlo per component; groups and the whole filter. With drift (dict of
+    Calculation_functions.drift_lifetime) "Life, Miner" and the Monte Carlo lives include the drift; the life
+    of the new filter is kept as "Life, no drift".
+    """
     cnt = res["count"].to_numpy(float)
     T_amb = res["T_amb [°C]"].to_numpy(float)
     life_col = {"L1": "L1 | Life [h]", "L2": "L2 | Life [h]", "C": "C | Life to 3 % [h]"}
@@ -171,23 +194,30 @@ def _lifetime_and_reliability(p, res, kc, m):
     for n in COMPONENTS:
         mi = CF.miners_rule_lifetime(res[life_col[n]], cnt, p)
         mf = CF.miners_rule_lifetime(res[fund_col[n]], cnt, p)
-        s = {"Life, Miner [years]": mi["life [years]"],
+        life = drift["summary"][n]["Life, with drift [years]"] if drift else mi["life [years]"]
+        s = {"Life, Miner [years]": life,
+             "Drift on [-]": 1.0 if drift else 0.0,
+             "Life, no drift [years]": mi["life [years]"],
              "Life, fundamental only [years]": mf["life [years]"],
              "Life lost to harmonics [%]": 100 * (1 - mi["life [h]"] / mf["life [h]"]) if np.isfinite(mf["life [h]"]) else np.nan,
              "Life consumed per profile [%]": 100 * mi["damage per profile [-]"],
              "Profile length [h]": mi["profile [h]"],
              "Units in series [-]": n_units[n]}
+        if drift:
+            s.update({k: v for k, v in drift["summary"][n].items() if k != "Life, no drift [years]"})
         if n in ("L1", "L2"):
             s["Equivalent constant hot spot [°C]"] = CF.inductor_equivalent_hot_spot(mi["life [h]"], kc)
         if p.MONTE_CARLO:
-            if n == "C":
+            if drift:
+                lv = drift["lives"][n]
+            elif n == "C":
                 lv = CF.mc_lives_capacitor(res["C | T_hs [°C]"], T_amb, res["C | V_rms / V_RMS [-]"], cnt, m, p)
             else:
                 lv = CF.mc_lives_inductor(n, res[f"{n} | T_hs [°C]"], T_amb, cnt, kc, p)
             g = CF.group_reliability(lv, n_units[n], p)
             s.update({k.replace(f"group of {n_units[n]}", "group"): v for k, v in g.items()})
             if n == "C":
-                s.update(CF.capacitor_reference_reliability(mi["life [years]"], p))
+                s.update(CF.capacitor_reference_reliability(life, p))
             lives[n] = lv
             groups[n] = (g["MC eta [years]"], g["MC beta [-]"], n_units[n])
         summary[n] = s
@@ -266,7 +296,9 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
     # ----------------------------------------#
     # Lifetime and reliability
     # ----------------------------------------#
-    df_life, lives, groups, b_lives = _lifetime_and_reliability(p, res, kc, m)
+    drift = _drift(p, points, pq, designs, ref, kc, m, res) if CF.drift_active(p) else None
+    df_drift = drift["path"] if drift else pd.DataFrame()
+    df_life, lives, groups, b_lives = _lifetime_and_reliability(p, res, kc, m, drift)
     df_mc = pd.DataFrame({f"{n} life of one unit [years]": lv for n, lv in lives.items()})
 
     # ----------------------------------------#
@@ -287,7 +319,8 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
     # ----------------------------------------#
     frames = {"df_1_profile": df_profile, "df_2_operating_points": res, "df_3_lifetime_reliability": df_life,
               "df_4_rating_checks": df_checks, "df_5_inductor_design": df_design, "df_6_LCL_design_check": df_lcl,
-              "df_7_last_grid_cycle": df_wave, "df_8_last_spectrum": df_spec, "df_9_MC_lives": df_mc}
+              "df_7_last_grid_cycle": df_wave, "df_8_last_spectrum": df_spec, "df_9_MC_lives": df_mc,
+              "df_10_drift": df_drift}
     if p.SAVE_DATAFRAMES:
         for name, df in frames.items():
             if not df.empty:
@@ -303,7 +336,12 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
         if groups:
             PF.plot_unreliability(groups, b_lives, p, fig_dir, samples=lives)
             PF.plot_b10_bar(groups, b_lives, p, fig_dir)
-        PF.plot_miner_life({n: float(df_life.at[n, "Life, Miner [years]"]) for n in COMPONENTS}, p, fig_dir)
+        PF.plot_miner_life({n: float(df_life.at[n, "Life, Miner [years]"]) for n in COMPONENTS}, p, fig_dir,
+                           no_drift={n: float(df_life.at[n, "Life, no drift [years]"]) for n in COMPONENTS}
+                           if drift else None)
+        if drift:
+            PF.plot_drift(df_drift, {n: float(df_life.at[n, "Life, no drift [years]"]) for n in COMPONENTS},
+                          {n: float(df_life.at[n, "Life, Miner [years]"]) for n in COMPONENTS}, p, fig_dir)
 
     # ----------------------------------------#
     # Summary
@@ -315,9 +353,19 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
           f"life {CF.inductor_life_hours(kc['theta_hs_design'], kc) / p.HOURS_PER_YEAR:.4g} years; "
           f"can {rC['I per can [A]']:.1f} A, hot spot {rC['T_hs [°C]']:.2f} °C, "
           f"life {rC['Life to 3 % [h]'] / p.HOURS_PER_YEAR:.4g} years (K_CAL {p.K_CAL:g})")
+    if drift:
+        on = ", ".join(f"{k} {d['eol'] * 100:+g} %" for k, d in p.DRIFT_PARAMETERS.items() if d["on"])
+        print(f"\nDrift of the cans on ({on} at end of life)")
+        for n in COMPONENTS:
+            r = df_life.loc[n]
+            t_lim = r["Hot-spot limit reached after [years]"]
+            print(f"  {n}: life {r['Life, no drift [years]']:.4g} -> {r['Life, Miner [years]']:.4g} years "
+                  f"({r['Life change by drift [%]']:+.3g} %), hot-spot limit "
+                  + (f"reached after {t_lim:.4g} years" if np.isfinite(t_lim) else "not reached"))
     cols = [c for c in ("Life, Miner [years]", "Life lost to harmonics [%]", "Life consumed per profile [%]",
                         "MC beta [-]", f"MC {bx} group [years]") if c in df_life.columns]
-    print("\nLifetime and reliability (groups: 3 L1, 6 cans, 3 L2 in series; Filter: all 12)")
+    print("\nLifetime and reliability (groups: 3 L1, 6 cans, 3 L2 in series; Filter: all 12)"
+          + (", with drift" if drift else ""))
     print(df_life[cols].apply(pd.to_numeric).map(lambda v: f"{v:.4g}").to_string())
     bad = df_checks[df_checks["samples [-]"] > 0]
     print("\nRating checks:", "all met" if bad.empty else "\n" + bad.to_string())

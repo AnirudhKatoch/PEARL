@@ -28,6 +28,8 @@ Chain for one mission profile:
  10. Mission profile      Miner's rule                                                              [Min45]
  11. Reliability          Monte Carlo with semi-dynamic parameters on the stored cycle cells, Weibull,
                           switch (IGBT + diode) and inverter (N_SWITCHES in series)                [Nov], [Mad]
+ 12. Drift (optional)     V_CE, V_F and R_th rise with the damage; the chain 3-10 is solved at
+                          DRIFT_LEVELS device states with the heat sink of step 6 kept             [AN21]
 
 Losses of one switch position (upper IGBT and upper diode of a leg; the lower ones are the same,
 shifted by half a period). Phase current i(t) = sqrt(2) I sin(theta), duty cycle of the upper switch
@@ -41,6 +43,7 @@ in the junction heating.                                                        
 The source keys ([SAM15], [FF1800], ...) are listed in Input_parameters.py.
 """
 
+import copy
 import os
 from datetime import datetime
 
@@ -987,3 +990,165 @@ class Calculation_functions_class:
         out[f"MC {bx} inverter of {n} [years]"] = CF.b_life(eta, beta, x, n=n)
         out[f"MC {bx} inverter of {n} from samples [years]"] = np.percentile(sw[np.isfinite(sw)], q) if np.isfinite(sw).any() else np.inf
         return out, sw
+
+    # =====================================================================
+    # 12. Parameter drift                                                   [AN21], [Min45]
+    # =====================================================================
+    # Every drifting device parameter follows the damage D (0 new, 1 end of life):
+    #     p(D) = p0 (1 + eol D^m)                                   (Input_parameters section 11b)
+    # The losses, temperatures, cycles and damage (steps 3-10) are solved at DRIFT_LEVELS states with the
+    # heat sink sized for the new device (drift_state); ln(life) and T_vj are linear in D between them.
+    # The device that limits the switch without drift leads: within a damage step it holds its state, the
+    # step lasts dD times its life in that state, and its life is the sum over the steps (midpoint rule),
+    #     L = sum_k dD L(D_k)
+    # The other device collects dt_k / L_other(D_k) along the same path in time; its life is the time at
+    # which that sum reaches 1 (after the last step the end state is held). Without drift every life is
+    # the life of Miner's rule.
+
+    @staticmethod
+    def drift_active(p):
+        """True when the drift is switched on and at least one parameter drifts."""
+        return bool(getattr(p, "DRIFT", False)) and any(d["on"] for d in p.DRIFT_PARAMETERS.values())
+
+    @staticmethod
+    def drift_factor(name, D, p):
+        """Relative value p(D) / p0 = 1 + eol D^m of one parameter; 1 when it does not drift."""
+        D = np.asarray(D, float)
+        d = p.DRIFT_PARAMETERS.get(name)
+        if not (Calculation_functions_class.drift_active(p) and d and d["on"]):
+            return np.ones_like(D)
+        return 1.0 + d["eol"] * D ** d["m"]
+
+    @staticmethod
+    def drift_grid(p):
+        """Midpoints D_k and width dD of the DRIFT_STEPS damage steps."""
+        n = max(1, int(p.DRIFT_STEPS))
+        return (np.arange(n) + 0.5) / n, 1.0 / n
+
+    @staticmethod
+    def drift_levels(p):
+        """Device damage states that are solved, D = 0 ... 1."""
+        return np.linspace(0.0, 1.0, max(2, int(p.DRIFT_LEVELS)))
+
+    @staticmethod
+    def drift_state(p, D, R_ha):
+        """
+        Inputs of the module with its devices at damage D: a copy of p with VCE_POINTS x V_CE(D)/V_CE0,
+        VF_POINTS x V_F(D)/V_F0 and the Foster r_i of both devices x R_th(D)/R_th0. The heat sink keeps
+        R_ha, the value sized for the new device.
+        """
+        CF = Calculation_functions_class
+        q = copy.copy(p)
+        fV, fF, fR = (float(CF.drift_factor(n, D, p)) for n in ("V_CE", "V_F", "R_TH"))
+        q.VCE_POINTS = {T: {"I": d["I"], "V": np.asarray(d["V"], float) * fV} for T, d in p.VCE_POINTS.items()}
+        q.VF_POINTS = {T: {"I": d["I"], "V": np.asarray(d["V"], float) * fF} for T, d in p.VF_POINTS.items()}
+        q.FOSTER_IGBT = {"r": np.asarray(p.FOSTER_IGBT["r"], float) * fR, "tau": p.FOSTER_IGBT["tau"]}
+        q.FOSTER_DIODE = {"r": np.asarray(p.FOSTER_DIODE["r"], float) * fR, "tau": p.FOSTER_DIODE["tau"]}
+        q.RTH_JH_IGBT, q.RTH_JH_DIODE = p.RTH_JH_IGBT * fR, p.RTH_JH_DIODE * fR
+        q.R_TH_HA = float(R_ha)
+        return q
+
+    @staticmethod
+    def interp_levels(levels, A, D):
+        """Values at damage D, linear between the solved levels. A: (n_levels, ...)."""
+        A = np.asarray(A, float)
+        j = int(np.clip(np.searchsorted(levels, D, side="right") - 1, 0, len(levels) - 2))
+        w = (D - levels[j]) / (levels[j + 1] - levels[j])
+        return A[j] * (1.0 - w) + A[j + 1] * w
+
+    @staticmethod
+    def interp_life(levels, L, D):
+        """Lives at damage D, ln(L) linear between the solved levels; inf (no damage) where a level is inf."""
+        L = np.asarray(L, float)
+        j = int(np.clip(np.searchsorted(levels, D, side="right") - 1, 0, len(levels) - 2))
+        w = (D - levels[j]) / (levels[j + 1] - levels[j])
+        a, b = L[j], L[j + 1]
+        fin = np.isfinite(a) & np.isfinite(b) & (a > 0) & (b > 0)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            out = np.exp(np.log(np.where(fin, a, 1.0)) * (1.0 - w) + np.log(np.where(fin, b, 1.0)) * w)
+        return np.where(fin, out, np.inf)
+
+    @staticmethod
+    def first_crossing(t, D_cum, L_step, L_end):
+        """
+        Time at which a damage sum reaches 1. t (K+1, R) step ends [years]; D_cum (K+1, R) damage at them;
+        L_step (K, R) life in each step [years]; L_end (R,) life in the end state, held after the last step.
+        """
+        hit = D_cum[1:] >= 1.0
+        k = np.argmax(hit, axis=0)
+        r = np.arange(D_cum.shape[1])
+        with np.errstate(invalid="ignore"):
+            t_hit = t[k, r] + (1.0 - D_cum[k, r]) * L_step[k, r]
+            t_end = t[-1] + (1.0 - D_cum[-1]) * L_end
+        return np.where(hit.any(axis=0), t_hit, t_end)
+
+    @staticmethod
+    def drift_lifetime(levels, life, Tmax, p, mc=None):
+        """
+        Lives of the IGBT, the diode and the switch with parameter drift.
+        levels   solved damage states (drift_levels)
+        life     {"IGBT", "Diode": Miner life [years] at every level, (n_levels,)}
+        Tmax     {"IGBT", "Diode": hottest T_vj incl. the 50 Hz ripple over the profile [°C], (n_levels,)}
+        mc       {"IGBT", "Diode": Monte Carlo lives [years], (n_levels, MC_RUNS), same devices at every level}
+        Returns dict:
+          summary  {"IGBT", "Diode", "Switch": life without and with drift, change, hottest T_vj at the end of
+                   life, time at which T_vj,op,max is reached}
+          path     DataFrame over the life of the leading device: D, time, parameter changes, hottest T_vj,
+                   damage of IGBT and diode
+          lives    {"IGBT", "Diode": Monte Carlo lives with drift [years]} (only with mc)
+          lead     the device that sets the drift state
+        """
+        CF = Calculation_functions_class
+        D_mid, dD = CF.drift_grid(p)
+        D_path = np.r_[0.0, (np.arange(D_mid.size) + 1) * dD]
+        devs = ("IGBT", "Diode")
+        lead = min(devs, key=lambda d: life[d][0])
+        other = devs[1 - devs.index(lead)]
+
+        def path_lives(L, R):
+            """Lives of the leading and the other device for R columns of level lives L {dev: (n_levels, R)}."""
+            Lk = {d: np.array([CF.interp_life(levels, L[d], D) for D in D_mid]).reshape(D_mid.size, R) for d in devs}
+            t = np.vstack([np.zeros(R), np.cumsum(dD * Lk[lead], axis=0)])
+            with np.errstate(divide="ignore"):
+                D_o = np.vstack([np.zeros(R), np.cumsum(dD * Lk[lead] / Lk[other], axis=0)])
+            L_end = np.asarray(L[other][-1], float).reshape(R)
+            return {lead: t[-1], other: CF.first_crossing(t, D_o, Lk[other], L_end)}, t[:, 0], D_o[:, 0]
+
+        lv, t, D_o = path_lives({d: np.asarray(life[d], float)[:, None] for d in devs}, 1)
+        path = pd.DataFrame({"D of the switch [-]": D_path, "time [years]": t})
+        for name in p.DRIFT_PARAMETERS:
+            path[f"{name} change [%]"] = 100 * (CF.drift_factor(name, D_path, p) - 1.0)
+        for d in devs:
+            path[f"T_vj max {d} [°C]"] = [float(CF.interp_levels(levels, Tmax[d], D)) for D in D_path]
+        path[f"damage {lead} [-]"] = D_path
+        path[f"damage {other} [-]"] = D_o
+        summary = {}
+        for d in devs:
+            s = {"Life, no drift [years]": float(life[d][0]), "Life, with drift [years]": float(lv[d][0])}
+            s["Life change by drift [%]"] = (100 * (s["Life, with drift [years]"] / s["Life, no drift [years]"] - 1.0)
+                                             if np.isfinite(s["Life, no drift [years]"]) else np.nan)
+            Tm = path[f"T_vj max {d} [°C]"].to_numpy(float)
+            s["T_vj max at the end of life [°C]"] = float(Tm[-1])
+            over = np.flatnonzero(Tm > p.TVJ_OP_MAX)
+            if over.size == 0:
+                s["T_vj,op,max reached after [years]"] = np.inf
+            elif over[0] == 0:
+                s["T_vj,op,max reached after [years]"] = 0.0
+            else:
+                k = over[0]
+                s["T_vj,op,max reached after [years]"] = float(np.interp(p.TVJ_OP_MAX, [Tm[k - 1], Tm[k]], [t[k - 1], t[k]]))
+            summary[d] = s
+        summary["Switch"] = {k: (min(summary["IGBT"][k], summary["Diode"][k]) if "reached" in k or "Life," in k else np.nan)
+                             for k in summary["IGBT"]}
+        summary["Switch"]["Life change by drift [%]"] = 100 * (summary["Switch"]["Life, with drift [years]"]
+                                                               / summary["Switch"]["Life, no drift [years]"] - 1.0)
+        summary["Switch"]["T_vj max at the end of life [°C]"] = max(summary["IGBT"]["T_vj max at the end of life [°C]"],
+                                                                     summary["Diode"]["T_vj max at the end of life [°C]"])
+        for name in p.DRIFT_PARAMETERS:
+            summary["Switch"][f"{name} change at the end of life [%]"] = float(path[f"{name} change [%]"].iloc[-1])
+        lives = {}
+        if mc is not None:
+            R = np.asarray(mc["IGBT"]).shape[1]
+            lives, _, _ = path_lives({d: np.asarray(mc[d], float) for d in devs}, R)
+        return {"summary": summary, "path": path, "lives": lives, "lead": lead}
+

@@ -19,7 +19,10 @@ Figures
     Fig_08_unreliability             unreliability of one can and of the bank over the years
     Fig_09_B10                       B10 of one can, of the bank, and of the bank from the MC samples
     Fig_10_MC_lives                  histogram of the Monte Carlo lives of one can with the Weibull fit
-    Fig_11_life_Miner                life of one can (= the bank) from Miner's rule, with the design life
+    Fig_11_life_Miner                life of one can (= the bank) from Miner's rule, with the design life;
+                                     with drift also the life with drift
+    Fig_12_drift                     with drift only: damage, parameter changes and largest hot spot of
+                                     the nominal can over its life, with and without drift
 
 Time axis of the profile figures: the unit follows the length of the profile (seconds,
 minutes, hours, days, months, years). Each sample holds for SECONDS_PER_SAMPLE, so profiles
@@ -33,7 +36,10 @@ Inputs
     groups      {"Can": (eta, beta, 1), "Bank": (eta, beta, N_CANS)}, eta in years
     b_lives     {"Can": B_x, "Bank": B_x, "Bank, samples": B_x} in years
     samples     Monte Carlo lives of one can [years]
-    miner_life  {"life": life of one can from Miner's rule [years], "rated": life at the rated point [years]}
+    miner_life  {"life": life of one can from Miner's rule [years], "rated": life at the rated point [years],
+                 optionally "drift": life with drift [years]}
+    drift_path  DataFrame of Calculation_functions.drift_lifetime: D [-], time [years], "<name> change [%]",
+                T_HS max [°C], Life in this state [years]
 """
 
 import logging
@@ -495,8 +501,11 @@ class Plotting_functions_class:
         """
         PF = Plotting_functions_class
         labels = {"life": f"Mission profile\n(one can = bank of {p.N_CANS})",
+                  "drift": "Mission profile,\nwith drift",
                   "rated": f"Rated point\n({p.S_RATED / 1e6:g} MVA, pf 1, {p.T_AMB_DESIGN:g} °C)"}
-        colors = {"life": p.COLOR_C, "rated": p.COLOR_RATED}
+        colors = {"life": p.COLOR_C, "drift": p.COLOR_BANK, "rated": p.COLOR_RATED}
+        if "drift" in miner_life:
+            labels["life"] = "Mission profile,\nno drift"
         keys = [k for k in labels if k in miner_life]
         vals = np.array([miner_life[k] for k in keys], float)
         ok = np.isfinite(vals) & (vals > 0)
@@ -506,7 +515,7 @@ class Plotting_functions_class:
         log = top / low > 20.0
         base = 10 ** np.floor(np.log10(low)) if log else 0.0
 
-        fig, ax = plt.subplots(figsize=(p.FIG_WIDTH, 4.8))
+        fig, ax = plt.subplots(figsize=((1.0 + 0.3 * (len(keys) - 2)) * p.FIG_WIDTH, 4.8))
         xpos = np.arange(len(keys))
         bars = ax.bar(xpos, np.where(ok, vals, base), width=0.6, color=[colors[k] for k in keys])
         for b, v, good in zip(bars, vals, ok):
@@ -529,13 +538,50 @@ class Plotting_functions_class:
         ax.grid(axis="x", visible=False)
         return PF._save(fig, fig_dir, "Fig_11_life_Miner", p)
 
+    @staticmethod
+    def plot_drift(path, p, fig_dir):
+        """
+        The nominal can over its life with drift, three panels on one time axis [years]:
+          damage D (life consumed) with drift, and without drift (straight line to the life of the new can)
+          change of every drifting parameter [%] (C is followed only, it changes no stress)
+          largest hot spot over the profile, with the limit T_HS_MAX
+        """
+        PF = Plotting_functions_class
+        t = path["time [years]"].to_numpy(float)
+        D = path["D [-]"].to_numpy(float)
+        L0 = float(path["Life in this state [years]"].iloc[0])
+        t_end = max(t[-1], L0 if np.isfinite(L0) else t[-1])
+        fig, ax = PF._stack(3, p)
+        ax[0].plot(t, 100 * D, color=p.COLOR_BANK, label=f"with drift, life {PF._num(t[-1])} y")
+        if np.isfinite(L0):
+            ax[0].plot([0, L0], [0, 100], color=p.COLOR_C, linestyle="--", label=f"without drift, life {PF._num(L0)} y")
+        ax[0].set_ylabel("Life consumed\nby one can [%]")
+        ax[0].set_ylim(0, 105)
+        ax[0].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        colors = {"ESR": p.COLOR_C, "R_TH": p.COLOR_V, "C": p.COLOR_P}
+        for name, d in p.DRIFT_PARAMETERS.items():
+            if d["on"]:
+                ax[1].plot(t, path[f"{name} change [%]"], color=colors.get(name, "grey"),
+                           label=f"{name}, {d['eol'] * 100:+g} % at end of life")
+        ax[1].axhline(0, color="black", linewidth=0.6)
+        ax[1].set_ylabel("Parameter\nchange [%]")
+        ax[1].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        ax[2].plot(t, path["T_HS max [°C]"], color=p.COLOR_C, label="largest hot spot\nover the profile")
+        PF._limit(ax[2], p.T_HS_MAX, f"limit {p.T_HS_MAX:.0f} °C", t_end)
+        ax[2].set_ylabel("Hot spot [°C]")
+        ax[2].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        ax[-1].set_xlabel("Operating time [years]")
+        ax[-1].set_xlim(0, t_end)
+        fig.align_ylabels(ax)
+        return PF._save(fig, fig_dir, "Fig_12_drift", p)
+
     # =====================================================================
     # 5. All figures
     # =====================================================================
 
     @staticmethod
     def plot_all(df_profile, p, fig_dir, fit_curves=None, fit_text=None, groups=None, b_lives=None,
-                 samples=None, miner_life=None):
+                 samples=None, miner_life=None, drift_path=None):
         """Every figure for which the inputs are given; returns the list of files written."""
         PF = Plotting_functions_class
         PF.apply_style(p)
@@ -554,4 +600,6 @@ class Plotting_functions_class:
                 files.append(PF.plot_mc_lives(samples, groups["Can"][0], groups["Can"][1], p, fig_dir))
         if miner_life:
             files.append(PF.plot_miner_life(miner_life, p, fig_dir))
+        if drift_path is not None:
+            files.append(PF.plot_drift(drift_path, p, fig_dir))
         return files

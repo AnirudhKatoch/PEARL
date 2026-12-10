@@ -12,6 +12,8 @@ still run on their own.
     checks           the ratings that must be the same in every module (S, V_DC, V_LL, f, f_sw,
                      modulation, B_x) are compared before anything runs
     modules          every enabled module runs into Results/<time stamp>/<module folder>
+    drift            DRIFT (main.py) switches the parameter drift of every module; each module then
+                     reports its lives with drift (Miner and Monte Carlo) and keeps its life without drift
     inverter         all units in series, any unit ends the inverter                       [Mad] Eq. (19)
                          R_inv(t) = prod_k R_k(t)^n_k
                          DC-link cans (8), switches (6, IGBT + diode), L1 (3), filter cans (6), L2 (3)
@@ -40,6 +42,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")                      # files only, no windows
 import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 from scipy.optimize import brentq
 
@@ -62,7 +65,7 @@ MODULE_FILES = ("Input_parameters", "Calculation_functions", "Plotting_function"
 SHARED_INPUTS = ("S_RATED", "VG_LL_RATED", "VDC_RATED", "F_GRID", "FSW", "N_PHASES", "MODULATION",
                  "B_PERCENT", "HOURS_PER_YEAR")
 # Inputs that may differ but are reported
-REPORTED_INPUTS = ("T_AMB_DESIGN", "MC_RUNS", "MC_SIGMA")
+REPORTED_INPUTS = ("T_AMB_DESIGN", "MC_RUNS", "MC_SIGMA", "DRIFT")
 
 # Group colours (Okabe-Ito); L1, C and L2 as in the LCL filter module
 COLORS = {"DC-link can": "#CC79A7", "Switch": "#E69F00", "L1": "#0072B2", "Filter can": "#D55E00",
@@ -157,11 +160,17 @@ def _num(x):
 
 
 def groups_dc_link(res):
-    """One DC-link can: Weibull, Monte Carlo lives, Miner life; N_CANS in the inverter."""
+    """
+    One DC-link can: Weibull, Monte Carlo lives, Miner life; N_CANS in the inverter. Every reader also
+    returns the life without drift and whether the module ran with drift (then eta, beta, the samples and
+    the Miner life are those with drift).
+    """
     d = res["df_3_lifetime_reliability"]["DC-link bank"]
     return [{"group": "DC-link can", "module": "DC-link capacitor", "n": int(_num(d["Cans in series [-]"])),
              "eta": _num(d["MC eta can [years]"]), "beta": _num(d["MC beta [-]"]),
              "miner": _num(d["Life of one can, Miner [years]"]),
+             "miner_no_drift": _num(d.get("Life of one can, no drift [years]", d["Life of one can, Miner [years]"])),
+             "drift": _num(d.get("Drift on [-]", 0.0)) > 0,
              "samples": res["df_7_MC_lives"]["life of one can [years]"].to_numpy(float)}]
 
 
@@ -171,6 +180,9 @@ def groups_igbt(res):
     return [{"group": "Switch", "module": "IGBT and Diode", "n": int(_num(d.at["Switches in series [-]", "Inverter"])),
              "eta": _num(d.at["MC eta [years]", "Switch"]), "beta": _num(d.at["MC beta [-]", "Switch"]),
              "miner": _num(d.at["Life, Miner [years]", "Switch"]),
+             "miner_no_drift": _num(d.at["Life, no drift [years]", "Switch"]) if "Life, no drift [years]" in d.index
+             else _num(d.at["Life, Miner [years]", "Switch"]),
+             "drift": "Drift on [-]" in d.index and _num(d.at["Drift on [-]", "Switch"]) > 0,
              "samples": res["df_9_MC_lives"]["life of one switch [years]"].to_numpy(float)}]
 
 
@@ -182,6 +194,9 @@ def groups_lcl(res):
         out.append({"group": name, "module": "LCL filter", "n": int(_num(d.at[n, "Units in series [-]"])),
                     "eta": _num(d.at[n, "MC eta [years]"]), "beta": _num(d.at[n, "MC beta [-]"]),
                     "miner": _num(d.at[n, "Life, Miner [years]"]),
+                    "miner_no_drift": _num(d.at[n, "Life, no drift [years]"]) if "Life, no drift [years]" in d.columns
+                    else _num(d.at[n, "Life, Miner [years]"]),
+                    "drift": "Drift on [-]" in d.columns and _num(d.at[n, "Drift on [-]"]) > 0,
                     "samples": res["df_9_MC_lives"][f"{n} life of one unit [years]"].to_numpy(float)})
     return out
 
@@ -234,7 +249,9 @@ def inverter_reliability(groups, x):
         fin_g = np.isfinite(g["eta"]) and np.isfinite(g["beta"])
         rows[g["group"]] = {
             "module": g["module"], "units in the inverter [-]": g["n"],
+            "Drift on [-]": float(g.get("drift", False)),
             "Life of one unit, Miner [years]": g["miner"],
+            "Life of one unit, no drift [years]": g.get("miner_no_drift", g["miner"]),
             "MC eta of one unit [years]": g["eta"], "MC beta [-]": g["beta"],
             f"MC {bx} of one unit [years]": g["eta"] * (-np.log(1 - x / 100)) ** (1 / g["beta"]) if fin_g else np.inf,
             f"MC {bx} of the group [years]": b_life_weibull([g], x),
@@ -244,12 +261,15 @@ def inverter_reliability(groups, x):
     for c in df_groups.columns.drop("module"):
         df_groups[c] = df_groups[c].astype(float)
     miner = min(g["miner"] for g in groups)
+    drift = [g["group"] for g in groups if g.get("drift", False)]
     weakest = df_groups[f"Share of the failures at {bx} [%]"].astype(float)
     summary = {
         "groups included": ", ".join(f"{g['n']} x {g['group']}" for g in groups),
         "units in series [-]": sum(g["n"] for g in groups),
         "Life, Miner [years]": miner,
         "Miner life set by": min(groups, key=lambda g: g["miner"])["group"],
+        "Life, Miner, no drift [years]": min(g.get("miner_no_drift", g["miner"]) for g in groups),
+        "groups with drift": ", ".join(drift) if drift else "none",
         f"MC {bx} inverter [years]": B_inv,
         f"Weakest group at {bx}": weakest.idxmax() if weakest.notna().any() else "none",
     }
@@ -379,21 +399,37 @@ def plot_failure_share(df_groups, x, fig_dir, title):
 
 
 def plot_miner(df_groups, summary, fig_dir, title):
-    """Life of one unit of every group by Miner's rule and of the inverter (the shortest), logarithmic axis."""
+    """
+    Life of one unit of every group by Miner's rule and of the inverter (the shortest), logarithmic axis.
+    When a group ran with drift, its life with drift is drawn next to its life without drift (light bar).
+    """
     names = list(df_groups.index) + ["Inverter"]
     vals = np.array(list(df_groups["Life of one unit, Miner [years]"].astype(float))
                     + [summary["Life, Miner [years]"]], float)
-    ok = np.isfinite(vals) & (vals > 0)
-    fig, ax = plt.subplots(figsize=(1.3 * FIG_WIDTH, 4.8))
+    vals0 = np.array(list(df_groups["Life of one unit, no drift [years]"].astype(float))
+                     + [summary["Life, Miner, no drift [years]"]], float)
+    drifted = np.r_[df_groups["Drift on [-]"].astype(float).to_numpy() > 0, False]
+    drifted[-1] = drifted[:-1].any()
+    ok, ok0 = np.isfinite(vals) & (vals > 0), np.isfinite(vals0) & (vals0 > 0)
+    span = np.r_[vals[ok], vals0[ok0 & drifted]]
+    fig, ax = plt.subplots(figsize=((1.6 if drifted.any() else 1.3) * FIG_WIDTH, 4.8))
     xpos = np.arange(len(names))
-    base = 10 ** np.floor(np.log10(vals[ok].min())) if ok.any() else 1.0
-    bars = ax.bar(xpos, np.where(ok, vals, base), width=0.6, color=[COLORS.get(n, "grey") for n in names])
-    for b, v, good in zip(bars, vals, ok):
-        ax.annotate(_fmt(v) if good else "no damage", xy=(b.get_x() + b.get_width() / 2, v if good else base),
-                    xytext=(0, 3), textcoords="offset points", ha="center", va="bottom")
+    base = 10 ** np.floor(np.log10(span.min() / 2.0)) if span.size else 1.0     # bars stay visible above a decade
+    small = FONT_SIZE - 3 if drifted.any() else None
+    for i, n in enumerate(names):
+        w = 0.38 if drifted[i] else 0.6
+        pairs = (((xpos[i] - w / 2, vals0[i], ok0[i], 0.35), (xpos[i] + w / 2, vals[i], ok[i], 1.0)) if drifted[i]
+                 else ((xpos[i], vals[i], ok[i], 1.0),))
+        for xx, v, good, alpha in pairs:
+            ax.bar(xx, v if good else base, width=w, color=COLORS.get(n, "grey"), alpha=alpha)
+            ax.annotate(_fmt(v) if good else "no damage", xy=(xx, v if good else base),
+                        xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=small)
+    if drifted.any():
+        ax.legend([Patch(color="grey", alpha=0.35), Patch(color="grey")], ["no drift", "with drift"],
+                  loc="upper left", bbox_to_anchor=(1.0, 1.0))
     ax.set_yscale("log")
-    if ok.any():
-        ax.set_ylim(base, 10 ** (np.log10(vals[ok].max()) + 0.5))
+    if span.size:
+        ax.set_ylim(base, 10 ** (np.log10(span.max()) + 0.5))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
     ax.yaxis.set_minor_formatter(NullFormatter())
     ax.set_xticks(xpos)
@@ -502,13 +538,17 @@ def run_inverter(P, Q, T_amb, seconds_per_sample, VG_LL, VDC, folders, run, over
 
     # Summary
     print(f"\n{'#' * 70}\n# {title}\n{'#' * 70}")
-    show = ["units in the inverter [-]", "Life of one unit, Miner [years]", "MC beta [-]",
+    show = ["units in the inverter [-]", "Life of one unit, Miner [years]"] \
+        + (["Life of one unit, no drift [years]"] if summary["groups with drift"] != "none" else []) + ["MC beta [-]",
             f"MC {bx} of the group [years]", f"Share of the failures at {bx} [%]"]
     print(df_groups[show].apply(pd.to_numeric).map(lambda v: f"{v:.4g}").to_string())
     print(f"\n{title}: {summary['groups included']} in series ({summary['units in series [-]']} units)")
     print(f"  {bx} {summary[f'MC {bx} inverter [years]']:.4g} years, "
           f"weakest group: {summary[f'Weakest group at {bx}']}")
     print(f"  Life by Miner's rule {summary['Life, Miner [years]']:.4g} years, set by {summary['Miner life set by']}")
+    if summary["groups with drift"] != "none":
+        print(f"  With parameter drift ({summary['groups with drift']}); life by Miner's rule without drift "
+              f"{summary['Life, Miner, no drift [years]']:.4g} years")
     bad = df_checks[df_checks["samples [-]"] > 0]
     print("\nRating checks:", "all met" if bad.empty else "\n" + bad.to_string(index=False))
     print("\nRun time: " + ", ".join(f"{k} {v:.0f} s" for k, v in times.items())

@@ -29,7 +29,10 @@ Figures
     Fig_15_MC_lives                  histograms of the Monte Carlo lives with the Weibull fits
     Fig_16_lifetime_models           life per lifetime model (only when several models were run)
     Fig_17_life_Miner                life from Miner's rule of IGBT, diode and switch (= inverter), the switch
-                                     at the rated point, and the design life
+                                     at the rated point, and the design life; with drift, each next to its
+                                     life without drift
+    Fig_18_drift                     with drift only: life consumed, parameter changes and hottest T_vj over
+                                     the life of the switch
 
 Time axis of the profile figures: the unit follows the length of the profile (seconds,
 minutes, hours, days, months, years). Each sample holds for SECONDS_PER_SAMPLE, so profiles
@@ -53,6 +56,8 @@ Inputs (all built in mother_function.py)
     model_results   {model name: {"IGBT": life [years], "Diode": life [years]}}
     miner_lives     {"model": name, "IGBT": life [years], "Diode": life [years]} of the main lifetime model,
                     optionally "rated": life of the switch at the rated point [years]
+    no_drift        {"IGBT", "Diode": life without drift [years]}, only when miner_lives are lives with drift
+    drift           drift_lifetime() of Calculation_functions (path, summary, lead), only with drift
 """
 
 import logging
@@ -63,6 +68,7 @@ import matplotlib
 matplotlib.use("Agg")                      # files only, no windows
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm
+from matplotlib.patches import Patch
 from matplotlib.ticker import FuncFormatter, LogFormatterMathtext, LogLocator, NullFormatter
 
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)   # silent font fallback
@@ -713,45 +719,61 @@ class Plotting_functions_class:
         return PF._save(fig, fig_dir, "Fig_14_B10", p)
 
     @staticmethod
-    def plot_miner_life(miner_lives, p, fig_dir):
+    def plot_miner_life(miner_lives, p, fig_dir, no_drift=None):
         """
-        Life from Miner's rule with the nominal parameters (no Monte Carlo), one bar each, the value on
-        top: IGBT, diode, and the switch, which fails with the shorter-lived of the two. Every one of the
-        N_SWITCHES switches carries the same stress, so the inverter life equals the switch life. With
-        "rated" in miner_lives, the switch at the rated point (S_RATED, pf 1, T_AMB_DESIGN) is added; the
-        dashed line is the design life LIFE_DESIGN_YEARS.
+        Life from Miner's rule (no Monte Carlo), one bar each, the value on top: IGBT, diode, and the switch,
+        which fails with the shorter-lived of the two. Every one of the N_SWITCHES switches carries the same
+        stress, so the inverter life equals the switch life. With "rated" in miner_lives, the switch of the
+        new device at the rated point (S_RATED, pf 1, T_AMB_DESIGN) is added; the dashed line is the design
+        life LIFE_DESIGN_YEARS. With no_drift, miner_lives are the lives with drift and each is drawn next to
+        its life without drift (light bar).
         Logarithmic axis when the values span more than a factor 20. A device without damage is marked
         "no damage" at the bottom of the axis.
         """
         PF = Plotting_functions_class
         life = {"IGBT": miner_lives["IGBT"], "Diode": miner_lives["Diode"]}
         life["Switch"] = min(life["IGBT"], life["Diode"])
+        life0 = {}
+        if no_drift:
+            life0 = {"IGBT": no_drift["IGBT"], "Diode": no_drift["Diode"]}
+            life0["Switch"] = min(life0["IGBT"], life0["Diode"])
         labels = {"IGBT": "IGBT", "Diode": "Diode",
                   "Switch": f"Switch = inverter\n({p.N_SWITCHES} switches)"}
         colors = {"IGBT": p.COLOR_IGBT, "Diode": p.COLOR_DIODE, "Switch": p.COLOR_SWITCH}
         if "rated" in miner_lives:
             life["Rated"] = miner_lives["rated"]
-            labels["Rated"] = f"Switch at the\nrated point ({p.T_AMB_DESIGN:g} °C)"
+            labels["Rated"] = f"Switch at the\nrated point ({p.T_AMB_DESIGN:g} °C)" + (", new" if no_drift else "")
             colors["Rated"] = p.COLOR_RATED
         keys = list(labels)
         vals = np.array([life[k] for k in keys], float)
+        vals0 = np.array([life0.get(k, np.nan) for k in keys], float)
         ok = np.isfinite(vals) & (vals > 0)
-        top = np.max(vals[ok]) if ok.any() else 1.0
-        low = np.min(vals[ok]) if ok.any() else 1.0
-        log = ok.any() and top / low > 20.0
+        ok0 = np.isfinite(vals0) & (vals0 > 0)
+        span = np.r_[vals[ok], vals0[ok0]]
+        top, low = (span.max(), span.min()) if span.size else (1.0, 1.0)
+        log = span.size > 0 and top / low > 20.0
         base = 10 ** np.floor(np.log10(low)) if log else 0.0
 
-        fig, ax = plt.subplots(figsize=((1.2 + 0.3 * (len(keys) - 3)) * p.FIG_WIDTH, 4.8))
+        fig, ax = plt.subplots(figsize=((1.2 + 0.3 * (len(keys) - 3)) * p.FIG_WIDTH * (1.2 if no_drift else 1.0), 4.8))
         xpos = np.arange(len(keys))
-        bars = ax.bar(xpos, np.where(ok, vals, base), width=0.6, color=[colors[k] for k in keys])
-        for b, v, good in zip(bars, vals, ok):
-            ax.annotate(PF._num_wide(v) if good else "no damage",
-                        xy=(b.get_x() + b.get_width() / 2, v if good else base),
-                        xytext=(0, 3), textcoords="offset points", ha="center", va="bottom")
+        small = plt.rcParams["legend.fontsize"] - 2 if no_drift else None
+        w = 0.38 if no_drift else 0.6
+        for i, k in enumerate(keys):
+            pairs = ((xpos[i] - w / 2, vals0[i], ok0[i], 0.35), (xpos[i] + w / 2, vals[i], ok[i], 1.0)) \
+                if (no_drift and k in life0) else ((xpos[i], vals[i], ok[i], 1.0),)
+            for x, v, good, alpha in pairs:
+                ax.bar(x, v if good else base, width=w, color=colors[k], alpha=alpha)
+                ax.annotate(PF._num_wide(v) if good else "no damage", xy=(x, v if good else base),
+                            xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=small)
         ref = getattr(p, "LIFE_DESIGN_YEARS", np.nan)
         if np.isfinite(ref):
             ax.axhline(ref, color="black", linestyle="--", linewidth=1.0, label=f"design life {ref:g} years")
-            ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        if np.isfinite(ref) or no_drift:
+            handles, labs = ax.get_legend_handles_labels()
+            if no_drift:                                               # grey legend entries for the two bars
+                handles += [Patch(color="grey", alpha=0.35), Patch(color="grey")]
+                labs += ["no drift", "with drift"]
+            ax.legend(handles, labs, loc="upper left", bbox_to_anchor=(1.0, 1.0))
         ax.set_xticks(xpos)
         ax.set_xticklabels([labels[k] for k in keys])
         ax.set_ylabel("Life, Miner's rule [years]")
@@ -768,6 +790,53 @@ class Plotting_functions_class:
             ax.set_ylim(0, 1.15 * top)
         ax.grid(axis="x", visible=False)
         return PF._save(fig, fig_dir, "Fig_17_life_Miner", p)
+
+    @staticmethod
+    def plot_drift(drift, p, fig_dir):
+        """
+        The switch over its life with parameter drift, three panels on one time axis [years]:
+          life consumed by the IGBT and the diode with drift (solid) and without drift (dashed)
+          change of every drifting parameter [%], along the drift state of the switch
+          hottest junction of the IGBT and the diode over the profile (mean + 50 Hz ripple), with T_vj,op,max
+        The device named in drift["lead"] sets the drift state; the other device follows its path in time.
+        """
+        PF = Plotting_functions_class
+        path, sm = drift["path"], drift["summary"]
+        t = path["time [years]"].to_numpy(float)
+        L0 = {d: sm[d]["Life, no drift [years]"] for d in ("IGBT", "Diode")}
+        t_end = max([t[-1]] + [v for v in L0.values() if np.isfinite(v) and v < 5 * t[-1]])
+        cols = {"IGBT": p.COLOR_IGBT, "Diode": p.COLOR_DIODE}
+        fig, ax = PF._stack(3, p)
+        for d in ("IGBT", "Diode"):
+            ax[0].plot(t, 100 * path[f"damage {d} [-]"], color=cols[d],
+                       label=f"{d}, life {PF._num_wide(L0[d])} -> {PF._num_wide(sm[d]['Life, with drift [years]'])} y")
+            if np.isfinite(L0[d]) and L0[d] > 0:
+                tt = np.array([0.0, min(L0[d], t_end)])
+                ax[0].plot(tt, 100 * tt / L0[d], color=cols[d], linestyle="--", linewidth=1.0)
+        ax[0].plot([], [], color="grey", linestyle="--", linewidth=1.0, label="no drift")
+        ax[0].set_ylabel("Life consumed [%]")
+        ax[0].set_ylim(0, 105)
+        ax[0].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        pcol = {"V_CE": p.COLOR_IGBT, "V_F": p.COLOR_DIODE, "R_TH": p.COLOR_HS}
+        styles = {"V_CE": "-", "V_F": ":", "R_TH": "--"}
+        for name, d in p.DRIFT_PARAMETERS.items():
+            if d["on"]:
+                ax[1].plot(t, path[f"{name} change [%]"], color=pcol.get(name, "grey"), linestyle=styles.get(name, "-"),
+                           label=f"{name}, {d['eol'] * 100:+g} % at end of life")
+        ax[1].axhline(0, color="black", linewidth=0.6)
+        ax[1].set_ylabel("Parameter\nchange [%]")
+        ax[1].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        for d in ("IGBT", "Diode"):
+            ax[2].plot(t, path[f"T_vj max {d} [°C]"], color=cols[d], label=d)
+        PF._limit(ax[2], p.TVJ_OP_MAX, f"T_vj,op,max {p.TVJ_OP_MAX:.0f} °C", t_end)
+        ax[2].set_ylabel("Hottest junction\n[°C]")
+        ax[2].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        ax[2].margins(y=0.15)
+        ax[0].set_title(f"Drift state set by the {drift['lead']}", loc="left")
+        ax[-1].set_xlabel("Operating time [years]")
+        ax[-1].set_xlim(0, t_end)
+        fig.align_ylabels(ax)
+        return PF._save(fig, fig_dir, "Fig_18_drift", p)
 
     @staticmethod
     def plot_mc_lives(samples, groups, p, fig_dir):
@@ -837,7 +906,7 @@ class Plotting_functions_class:
     @staticmethod
     def plot_all(df_profile, p, fig_dir, device=None, energies=None, period=None, zth=None, rainflow=None,
                  lifetime_curves=None, groups=None, b_lives=None, samples=None, model_results=None,
-                 miner_lives=None):
+                 miner_lives=None, no_drift=None, drift=None):
         """
         Every figure for which the inputs are given; returns the list of files written.
         A figure that fails is reported and skipped: a plot never stops a run.
@@ -870,7 +939,9 @@ class Plotting_functions_class:
         if model_results and len(model_results) > 1:
             jobs.append((PF.plot_lifetime_models, (model_results, p, fig_dir)))
         if miner_lives:
-            jobs.append((PF.plot_miner_life, (miner_lives, p, fig_dir)))
+            jobs.append((PF.plot_miner_life, (miner_lives, p, fig_dir, no_drift)))
+        if drift:
+            jobs.append((PF.plot_drift, (drift, p, fig_dir)))
         files = []
         for fn, args in jobs:
             try:

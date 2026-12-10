@@ -13,6 +13,9 @@ Runs the IGBT and diode lifetime and reliability module of PEARL over one missio
     cycles                     50 Hz cycles of every operating point; slow cycles by rainflow
     lifetime                   Miner's rule for the IGBT and the diode
     reliability                Monte Carlo (MC-SDP) on the stored cycles, Weibull, switch and inverter
+    drift (DRIFT = True)       the chain from the device data to the Monte Carlo solved again at DRIFT_LEVELS
+                               states of V_CE, V_F and R_th, with the heat sink sized for the new device;
+                               the lives with drift replace the lives of Miner's rule and of the Monte Carlo
     results                    Results/<time stamp>/Dataframes (parquet) and Results/<time stamp>/Figures
 
 Call mother_function(P_in, Q_in, T_amb_in, seconds_per_sample, VG_LL_in, VDC_in) from another file (main.py).
@@ -191,6 +194,42 @@ def _reliability(p, dmg, model, seed_offset=0):
     return rel, lives
 
 
+def _drift(p, R_ha, op, inverse, edges, base):
+    """
+    Lives and hottest junctions at every drift level (Calculation_functions section 12). Level 0 is the
+    new device of the main run (base = (dmg, temps, cyc, lives)); every other level solves the device data,
+    losses, temperatures, cycles, Miner damage and Monte Carlo again with the main lifetime model and the
+    heat sink R_ha. The Monte Carlo uses the seeds of the main run, so every sample is the same device at
+    every level.
+    Returns levels, Miner lives, hottest T_vj and Monte Carlo lives (or None), per device and level.
+    """
+    levels = CF.drift_levels(p)
+    life = {dev: [] for dev, _ in DEVICES}
+    Tmax = {dev: [] for dev, _ in DEVICES}
+    mc = {dev: [] for dev, _ in DEVICES} if p.MONTE_CARLO else None
+    for D in levels:
+        if D == 0.0:
+            dmg, temps, cyc, lives = base
+        else:
+            q = CF.drift_state(p, D, R_ha)
+            c = CF.device_constants(q)
+            net = CF.thermal_network(q, R_ha)
+            tab = CF.loss_table(op, c, q)
+            tab["T"] = c["T"]
+            temps = CF.profile_temperatures(q, net, tab, inverse, c)
+            rip = CF.point_ripple(q, net, tab, inverse, temps, c)
+            cyc = _cycles(q, tab, inverse, temps, rip)
+            dmg = _damage(q, inverse, cyc, q.LIFETIME_MODEL, edges)
+            lives = _reliability(q, dmg, q.LIFETIME_MODEL)[1] if p.MONTE_CARLO else None
+        for dev, k in DEVICES:
+            life[dev].append(dmg[dev]["miner"]["life [years]"])
+            Tmax[dev].append(float(np.max(temps[f"Tj_{k}"] + cyc[dev]["up"])))
+            if mc is not None:
+                mc[dev].append(lives[dev])
+    return (levels, {d: np.array(v) for d, v in life.items()}, {d: np.array(v) for d, v in Tmax.items()},
+            {d: np.array(v) for d, v in mc.items()} if mc is not None else None)
+
+
 def _groups(p, rel):
     """Weibull groups and B_x lives for the figures."""
     bx, N = f"B{p.B_PERCENT:g}", p.N_SWITCHES
@@ -252,14 +291,20 @@ def _rating_checks(p, op_s, df):
     return pd.DataFrame({"samples [-]": cnt, "share of profile [%]": {k: 100 * v / n for k, v in cnt.items()}})
 
 
-def _lifetime_table(p, dmg, rel, temps, cyc):
-    """Miner and Monte Carlo results of the main lifetime model, one column per device."""
+def _lifetime_table(p, dmg, rel, temps, cyc, drift=None):
+    """
+    Miner and Monte Carlo results of the main lifetime model, one column per device. With drift, the life
+    of Miner's rule and the Monte Carlo are the lives with drift; the life without drift is kept beside them.
+    Life consumed and temperatures are those of the new device.
+    """
     bx, N = f"B{p.B_PERCENT:g}", p.N_SWITCHES
     rows = {}
     for dev, k in DEVICES:
         d = dmg[dev]
         rows[dev] = {
-            "Life, Miner [years]": d["miner"]["life [years]"],
+            "Life, Miner [years]": drift["summary"][dev]["Life, with drift [years]"] if drift else d["miner"]["life [years]"],
+            "Drift on [-]": 1.0 if drift else 0.0,
+            "Life, no drift [years]": d["miner"]["life [years]"],
             "Life consumed per profile [%]": 100 * d["total"],
             "Damage share of 50 Hz cycles [%]": 100 * d["fast"]["total"] / d["total"] if d["total"] > 0 else np.nan,
             "Slow cycles counted [-]": d["slow"]["n_cycles"],
@@ -267,7 +312,13 @@ def _lifetime_table(p, dmg, rel, temps, cyc):
             "T_vj max incl. 50 Hz ripple [°C]": float(np.max(temps[f"Tj_{k}"] + cyc[dev]["up"])),
             "dT_vj 50 Hz max [K]": float(np.max(cyc[dev]["up"] - cyc[dev]["dn"])),
         }
-    rows["Switch"] = {"Life, Miner [years]": min(rows["IGBT"]["Life, Miner [years]"], rows["Diode"]["Life, Miner [years]"])}
+    rows["Switch"] = {k: min(rows["IGBT"][k], rows["Diode"][k]) for k in ("Life, Miner [years]", "Life, no drift [years]")}
+    rows["Switch"]["Drift on [-]"] = rows["IGBT"]["Drift on [-]"]
+    if drift:
+        for dev in ("IGBT", "Diode", "Switch"):
+            s = drift["summary"][dev]
+            rows[dev]["T_vj max at the end of life [°C]"] = s["T_vj max at the end of life [°C]"]
+            rows[dev]["T_vj,op,max reached after [years]"] = s["T_vj,op,max reached after [years]"]
     rows["Inverter"] = {}
     if rel is not None:
         for dev in ("IGBT", "Diode", "Switch"):
@@ -425,19 +476,33 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
     timing["lifetime and reliability"] = time.time() - t
 
     # ----------------------------------------#
+    # Parameter drift (heat sink kept)
+    # ----------------------------------------#
+    drift = None
+    if CF.drift_active(p):
+        t = time.time()
+        levels, life_lv, Tmax_lv, mc_lv = _drift(p, R_ha, op, inverse, edges, (dmg, temps, cyc, lives))
+        drift = CF.drift_lifetime(levels, life_lv, Tmax_lv, p, mc_lv)
+        if rel:
+            rel, sw = CF.system_reliability(drift["lives"]["IGBT"], drift["lives"]["Diode"], p)
+            lives = {"IGBT": drift["lives"]["IGBT"], "Diode": drift["lives"]["Diode"], "Switch": sw}
+        timing["drift"] = time.time() - t
+
+    # ----------------------------------------#
     # DataFrames
     # ----------------------------------------#
     df_profile = _profile_frame(p, op_s, temps, cyc, dmg, tab, inverse)
     frames = {"df_1_profile": df_profile,
               "df_2_operating_points": _points_frame(points, op, tab, rip, cyc),
-              "df_3_lifetime_reliability": _lifetime_table(p, dmg, rel, temps, cyc),
+              "df_3_lifetime_reliability": _lifetime_table(p, dmg, rel, temps, cyc, drift),
               "df_4_rating_checks": _rating_checks(p, op_s, df_profile),
               "df_5_lifetime_models": pd.DataFrame(rows),
               "df_6_rated_point": df_rated,
               "df_7_device_data": _device_table(c),
               "df_8_rainflow_matrices": _matrix_frame(dmg, edges),
               "df_9_MC_lives": pd.DataFrame({f"life of one {k.lower()} [years]": v for k, v in lives.items()})
-              if lives else pd.DataFrame()}
+              if lives else pd.DataFrame(),
+              "df_10_drift": drift["path"] if drift else pd.DataFrame()}
 
     # ----------------------------------------#
     # Save and plot
@@ -461,8 +526,12 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
                     zth=CF.thermal_impedance_curves(net, p), rainflow=rainflow,
                     lifetime_curves=_lifetime_curves(p), groups=groups, b_lives=b_lives, samples=lives,
                     model_results=model_results,
-                    miner_lives={"model": p.LIFETIME_MODEL, **model_results[p.LIFETIME_MODEL],
-                                 "rated": float(df_rated.at["Life switch at the rated point [years]", "rated point"])})
+                    miner_lives={"model": p.LIFETIME_MODEL,
+                                 **({dev: drift["summary"][dev]["Life, with drift [years]"] for dev, _ in DEVICES}
+                                    if drift else model_results[p.LIFETIME_MODEL]),
+                                 "rated": float(df_rated.at["Life switch at the rated point [years]", "rated point"])},
+                    no_drift=model_results[p.LIFETIME_MODEL] if drift else None,
+                    drift=drift)
     timing["save and plot"] = time.time() - t
     timing["total"] = time.time() - t_start
 
@@ -485,6 +554,19 @@ def mother_function(P_in, Q_in, T_amb_in, seconds_per_sample=1.0, VG_LL_in=None,
     if len(models) > 1:
         print("\nLifetime models")
         print(frames["df_5_lifetime_models"].drop(columns="main model").to_string(index=False, float_format="%.4g"))
+    if drift:
+        sm, sw = drift["summary"], drift["summary"]["Switch"]
+        reach = sw["T_vj,op,max reached after [years]"]
+        on = ", ".join(f"{n} {100 * d['eol']:+g} %" for n, d in p.DRIFT_PARAMETERS.items() if d["on"])
+        print(f"\nDrift ({on} at the end of life, led by the {drift['lead']}, "
+              f"heat sink kept at {1e3 * R_ha:.4g} K/kW):")
+        for dev in ("IGBT", "Diode", "Switch"):
+            s_ = sm[dev]
+            print(f"  {dev}: life {s_['Life, no drift [years]']:.4g} -> {s_['Life, with drift [years]']:.4g} years "
+                  f"({s_['Life change by drift [%]']:+.3g} %), T_vj max at the end of life "
+                  f"{s_['T_vj max at the end of life [°C]']:.1f} °C")
+        print(f"  T_vj,op,max = {p.TVJ_OP_MAX:.0f} °C " + ("not reached" if not np.isfinite(reach)
+                                                          else f"reached after {reach:.4g} years"))
     chk = frames["df_4_rating_checks"]
     bad = chk[chk["samples [-]"] > 0]
     print("\nRating checks:", "all met" if bad.empty else "\n" + bad.to_string())

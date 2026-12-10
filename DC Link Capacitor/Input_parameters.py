@@ -22,6 +22,8 @@ battery) is not included.
 Thermal model: hot spot T_HS = T_A + I_rms^2 ESR R_th per can, as defined in the datasheet
 [B25694M] p.16 (no calibration factor).
 Lifetime: hot-spot and voltage dependent life of every sample, combined with Miner's rule.
+Drift (optional, section 7b): the parameters of a can change with its damage D (0 new, 1 end of life),
+p(D) = p0 (1 + DRIFT_EOL D^m); the life then follows from the damage steps, L = sum dD L(D).
 
 Sign convention (as in the LCL filter module of PEARL):
     Q > 0 capacitive (Q injected), Q < 0 inductive (Q absorbed).
@@ -294,6 +296,31 @@ class Input_parameters_class:
         # Admissible lifetime models per capacitor technology                                    [Hos24] Eqs. (6)-(12)
         self.LIFETIME_MODELS_ALLOWED = {"film":         ("arrhenius_fit", "arrhenius_wb", "graph"),
                                         "electrolytic": ("arrhenius_fit", "arrhenius_wb", "graph")}
+
+        # 7b. Parameter drift
+        # The parameters of a can change as it ages. Every drifting parameter follows the damage D of the
+        # can (D = 0 new, D = 1 end of life by the lifetime model, section 7):
+        #     p(D) = p0 (1 + eol D^m)
+        # eol is the relative change at the end of life and m the shape (1 linear, > 1 most of the drift
+        # near the end of life). Damage and drift are coupled: a higher ESR raises the hot spot, which
+        # shortens the life and makes D grow faster. The life with drift is the sum over damage steps of
+        # the life with the parameters held at each step,                                      [Min45]
+        #     L = sum_k dD L(D_k),   D_k the midpoints of DRIFT_STEPS steps of dD = 1 / DRIFT_STEPS
+        # Without drift this is the life of Miner's rule. The rated point (section 3) is always the new can,
+        # so K_CAL still gives 20 years there. Drift applies to the lifetime, the Monte Carlo and the
+        # hot-spot check over the life; the profile figures and tables show the new can.
+        #   ESR   ripple loss I^2 ESR, so the hot-spot rise follows it                         [B25694M] p.16
+        #   R_TH  hot-spot rise likewise; off: the thermal path of the can is not expected to age  [ASSUMED]
+        #   C     the end-of-life criterion of the lifetime curves, a capacitance drop of 3 %  [B25694M] p.13.
+        #         The ripple current follows from the inverter [KR06], not from C, so C changes no stress
+        #         here; it is followed over the life for the results.
+        self.DRIFT = True                 # [-] master switch: True = parameters drift with the damage
+        self.DRIFT_PARAMETERS = {
+            "ESR":  {"on": True,  "eol": +0.20, "m": 1.0},   # [-] +20 % at end of life             [ASSUMED]
+            "R_TH": {"on": False, "eol": +0.20, "m": 1.0},   # [-]                                  [ASSUMED]
+            "C":    {"on": True,  "eol": -0.03, "m": 1.0},   # [-] -3 % at end of life              [B25694M] p.13
+        }
+        self.DRIFT_STEPS = 20              # [-] damage steps from new to end of life (midpoint rule)
 
         # =====================================================================
         # 8. Rating checks (flagged per sample, the run does not stop)

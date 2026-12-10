@@ -17,7 +17,9 @@ Figures
                                      bank and the whole filter over the years
     Fig_08_B10                       B10 of the L1 group, the capacitor bank, the L2 group and the filter
     Fig_09_life_Miner                life from Miner's rule of one L1, one can, one L2 and the filter,
-                                     with the design life
+                                     with the design life; with drift, without (light) and with drift
+    Fig_10_drift                     with drift only: life consumed, capacitor parameter changes and the
+                                     largest hot spots over the life of the cans
 
 Time axis of the profile figures: the unit follows the length of the profile (seconds,
 minutes, hours, days, months, years). Each sample holds for SECONDS_PER_SAMPLE, so profiles
@@ -43,6 +45,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")                      # files only, no windows
 import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)   # silent font fallback
@@ -452,38 +455,61 @@ class Plotting_functions_class:
         return PF._save(fig, fig_dir, "Fig_08_B10", p)
 
     @staticmethod
-    def plot_miner_life(miner_lives, p, fig_dir):
+    def plot_miner_life(miner_lives, p, fig_dir, no_drift=None):
         """
         Life from Miner's rule with the nominal parameters (no Monte Carlo), one bar each, the value on
         top: one L1, one can, one L2, and the filter, which fails with the shortest-lived unit (every unit
         of a kind carries the same stress). The dashed line is the design life LIFE_DESIGN_YEARS.
         Logarithmic axis when the values span more than a factor 20.
-        miner_lives: {"L1": years, "C": years, "L2": years}.
+        miner_lives: {"L1": years, "C": years, "L2": years}. With no_drift (same keys), miner_lives are the
+        lives with drift and each is drawn next to its life without drift (light bar).
         """
         PF = Plotting_functions_class
         keys = [k for k in ("L1", "C", "L2") if k in miner_lives] + ["Filter"]
         life = dict(miner_lives)
         life["Filter"] = min(miner_lives[k] for k in keys[:-1])
+        if no_drift:
+            life0 = dict(no_drift)
+            life0["Filter"] = min(no_drift[k] for k in keys[:-1])
         labels = {"L1": "One L1", "C": "One can", "L2": "One L2", "Filter": "Filter\n(all units)"}
         colors = {"L1": p.COLOR_L1, "C": p.COLOR_C, "L2": p.COLOR_L2, "Filter": p.COLOR_FILTER}
         vals = np.array([life[k] for k in keys], float)
+        vals0 = np.array([life0[k] for k in keys], float) if no_drift else np.full(len(keys), np.nan)
         ok = np.isfinite(vals) & (vals > 0)
+        ok0 = np.isfinite(vals0) & (vals0 > 0)
         ref = getattr(p, "LIFE_DESIGN_YEARS", np.nan)
-        span = np.r_[vals[ok], ref] if np.isfinite(ref) else vals[ok]
+        span = np.r_[vals[ok], vals0[ok0], ref] if np.isfinite(ref) else np.r_[vals[ok], vals0[ok0]]
         top, low = (span.max(), span.min()) if span.size else (1.0, 1.0)
         log = top / low > 20.0
         base = 10 ** np.floor(np.log10(low)) if log else 0.0
 
-        fig, ax = plt.subplots(figsize=(p.FIG_WIDTH, 4.8))
+        def txt(v, good):
+            return (f"{v:,.0f}" if v >= 1000 else f"{v:.3g}") if good else "no damage"
+
+        fig, ax = plt.subplots(figsize=(p.FIG_WIDTH * (1.25 if no_drift else 1.0), 4.8))
         xpos = np.arange(len(keys))
-        bars = ax.bar(xpos, np.where(ok, vals, base), width=0.6, color=[colors[k] for k in keys])
-        for b, v, good in zip(bars, vals, ok):
-            txt = (f"{v:,.0f}" if v >= 1000 else f"{v:.3g}") if good else "no damage"
-            ax.annotate(txt, xy=(b.get_x() + b.get_width() / 2, v if good else base),
-                        xytext=(0, 3), textcoords="offset points", ha="center", va="bottom")
+        if no_drift:
+            w = 0.38
+            b0 = ax.bar(xpos - w / 2, np.where(ok0, vals0, base), width=w, color=[colors[k] for k in keys], alpha=0.35)
+            b1 = ax.bar(xpos + w / 2, np.where(ok, vals, base), width=w, color=[colors[k] for k in keys])
+            for bars, vv, oo in ((b0, vals0, ok0), (b1, vals, ok)):
+                for b, v, good in zip(bars, vv, oo):
+                    ax.annotate(txt(v, good), xy=(b.get_x() + b.get_width() / 2, v if good else base), xytext=(0, 3),
+                                textcoords="offset points", ha="center", va="bottom",
+                                fontsize=plt.rcParams["legend.fontsize"] - 2)
+        else:
+            bars = ax.bar(xpos, np.where(ok, vals, base), width=0.6, color=[colors[k] for k in keys])
+            for b, v, good in zip(bars, vals, ok):
+                ax.annotate(txt(v, good), xy=(b.get_x() + b.get_width() / 2, v if good else base),
+                            xytext=(0, 3), textcoords="offset points", ha="center", va="bottom")
         if np.isfinite(ref):
             ax.axhline(ref, color="black", linestyle="--", linewidth=1.0, label=f"design life {ref:g} years")
-            ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        if np.isfinite(ref) or no_drift:
+            handles, labs = ax.get_legend_handles_labels()
+            if no_drift:                                               # grey legend entries for the two bars
+                handles += [Patch(color="grey", alpha=0.35), Patch(color="grey")]
+                labs += ["no drift", "with drift"]
+            ax.legend(handles, labs, loc="upper left", bbox_to_anchor=(1.0, 1.0))
         ax.set_xticks(xpos)
         ax.set_xticklabels([labels[k] for k in keys])
         ax.set_ylabel("Life, Miner's rule [years]")
@@ -496,6 +522,56 @@ class Plotting_functions_class:
             ax.set_ylim(0, 1.2 * top)
         ax.grid(axis="x", visible=False)
         return PF._save(fig, fig_dir, "Fig_09_life_Miner", p)
+
+    @staticmethod
+    def plot_drift(path, life_no_drift, life_drift, p, fig_dir):
+        """
+        The nominal filter over the life of its cans with capacitor drift, four panels on one time axis [years]:
+          life consumed by one L1, one can and one L2 with drift (solid) and without drift (dashed)
+          change of every drifting capacitor parameter [%]
+          largest hot spot of the can over the profile, with its limit
+          largest hot spots of L1 and L2 over the profile, with the insulation class
+        The inductors are drawn over the life of the cans; their life with drift is in the legend.
+        """
+        PF = Plotting_functions_class
+        t = path["time [years]"].to_numpy(float)
+        t_end = max([t[-1]] + [v for v in life_no_drift.values() if np.isfinite(v) and v < 5 * t[-1]])
+        colors = {"L1": p.COLOR_L1, "C": p.COLOR_C, "L2": p.COLOR_L2}
+        fig, ax = PF._stack(4, p)
+        for n, col in (("L1", "L1 damage [-]"), ("C", "D of the cans [-]"), ("L2", "L2 damage [-]")):
+            ax[0].plot(t, 100 * path[col], color=colors[n],
+                       label=f"{n}, life {life_no_drift[n]:.3g} -> {life_drift[n]:.3g} y")
+            L0 = life_no_drift[n]
+            if np.isfinite(L0) and L0 > 0:
+                tt = np.array([0.0, min(L0, t_end)])
+                ax[0].plot(tt, 100 * tt / L0, color=colors[n], linestyle="--", linewidth=1.0)
+        ax[0].plot([], [], color="grey", linestyle="--", linewidth=1.0, label="no drift")
+        ax[0].set_ylabel("Life consumed\nby one unit [%]")
+        ax[0].set_ylim(0, 105)
+        ax[0].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        pcol = {"C": p.COLOR_C, "R_S": "#E69F00", "R_TH": "#56B4E9"}
+        for name, d in p.DRIFT_PARAMETERS.items():
+            if d["on"]:
+                ax[1].plot(t, path[f"{name} change [%]"], color=pcol.get(name, "grey"),
+                           label=f"{name}, {d['eol'] * 100:+g} % at end of life")
+        ax[1].axhline(0, color="black", linewidth=0.6)
+        ax[1].set_ylabel("Capacitor\nparameter change [%]")
+        ax[1].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        ax[2].plot(t, path["C T_hs max [°C]"], color=p.COLOR_C, label="can")
+        PF._limit(ax[2], p.T_HS_MAX, f"limit {p.T_HS_MAX:.0f} °C", t_end)
+        ax[2].set_ylabel("Capacitor\nhot spot [°C]")
+        ax[2].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        ax[3].plot(t, path["L1 T_hs max [°C]"], color=p.COLOR_L1, label="L1")
+        ax[3].plot(t, path["L2 T_hs max [°C]"], color=p.COLOR_L2, label="L2")
+        PF._limit(ax[3], p.INS_CLASS, f"class {p.INS_CLASS:.0f} °C", t_end)
+        ax[3].set_ylabel("Inductor\nhot spot [°C]")
+        ax[3].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
+        for a in ax[2:]:
+            a.margins(y=0.15)
+        ax[-1].set_xlabel("Operating time [years]")
+        ax[-1].set_xlim(0, t_end)
+        fig.align_ylabels(ax)
+        return PF._save(fig, fig_dir, "Fig_10_drift", p)
 
     # =====================================================================
     # 5. All figures

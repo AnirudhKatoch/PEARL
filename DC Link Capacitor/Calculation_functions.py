@@ -25,6 +25,8 @@ DC-link voltage VDC, ambient T_amb):
   4. Mission profile      Miner's rule over the samples                                    [Min45]
   5. Reliability          Monte Carlo with static parameters over the whole profile,
                           Weibull fit, the bank as N_CANS cans in series                   [Nov], [Mad]
+  6. Drift (optional)     parameters follow the damage D, p(D) = p0 (1 + eol D^m), and the life is
+                          L = sum_k dD L(D_k) over the damage steps                        [Min45]
 
 Temperatures in °C, lifetimes in hours unless the name says years.
 The source keys ([KR06], [B25694M], ...) are listed in Input_parameters.py.
@@ -434,6 +436,8 @@ class Calculation_functions_class:
             T = T_amb + rise f_ESR f_Rth,  L = L_REF f_L (V/V_REF)^-n exp(Ea/k_B (1/T - 1/T_REF))   [WB14], [Nov]
         A parameter not in MC_VARIED keeps factor 1. The voltage is not varied: the DC link sets it,
         the same for every can. With the "graph" model the Monte Carlo uses the Arrhenius fit.
+        With drift (DRIFT) every unit ages on its own: its rise is also scaled by the drift factor of
+        its damage, and its life is sum_k dD L(D_k) (section 8).
         """
         CF = Calculation_functions_class
         names = ("ESR", "R_TH", "L_REF")
@@ -442,13 +446,19 @@ class Calculation_functions_class:
         T_amb = np.asarray(T_amb, float)
         rise = np.asarray(T_hs, float) - T_amb
         V = np.asarray(V_ratio, float)
-
-        def life_fn(sl):
-            T = T_amb[sl][None, :] + rise[sl][None, :] * f[:, 0:1] * f[:, 1:2]
-            return CF.arrhenius_life(T, V[sl][None, :], m["Ea [eV]"], m["n [-]"], p, L_ref=p.L_REF * f[:, 2:3])
-
         w = np.asarray(counts, float) * p.SECONDS_PER_SAMPLE / 3600.0
-        return CF._mc_profile_lives(life_fn, w, np.sum(w), p)
+
+        def lives_at(g):
+            """Lives [years] of all units with the hot-spot rise scaled by the drift factor g."""
+            def life_fn(sl):
+                T = T_amb[sl][None, :] + rise[sl][None, :] * f[:, 0:1] * f[:, 1:2] * g
+                return CF.arrhenius_life(T, V[sl][None, :], m["Ea [eV]"], m["n [-]"], p, L_ref=p.L_REF * f[:, 2:3])
+            return CF._mc_profile_lives(life_fn, w, np.sum(w), p)
+
+        if not CF.drift_active(p):
+            return lives_at(1.0)
+        D_mid, dD = CF.drift_grid(p)                                     # section 8: L = sum dD L(D_k)
+        return sum(dD * lives_at(CF.rise_drift(D, p)) for D in D_mid)
 
     @staticmethod
     def weibull_fit(t, x):
@@ -524,7 +534,93 @@ class Calculation_functions_class:
         return df
 
     # =====================================================================
-    # 8. Manufacturer lifetime models, for other capacitors                  [Hos24]
+    # 8. Parameter drift with the damage                                       [Min45]
+    # =====================================================================
+    # Every drifting parameter follows the damage D of the can (0 new, 1 end of life):
+    #     p(D) = p0 (1 + eol D^m)                                     (Input_parameters section 7b)
+    # Within a damage step the parameters are held, so the time of the step is dD times the life the can
+    # would have in that state, and the life is the sum over the steps (midpoint rule):
+    #     L = int_0^1 dD / r(D) = sum_k dD L(D_k),   r(D) = 1 / L(D) the damage rate
+    # Without drift L(D) is constant and L is the life of Miner's rule. Only ESR and R_TH change the
+    # stress (the hot-spot rise I^2 ESR R_th); C is followed for the results.
+
+    @staticmethod
+    def drift_active(p):
+        """True when the drift is switched on and at least one parameter drifts."""
+        return bool(getattr(p, "DRIFT", False)) and any(d["on"] for d in p.DRIFT_PARAMETERS.values())
+
+    @staticmethod
+    def drift_factor(name, D, p):
+        """Relative value p(D) / p0 = 1 + eol D^m of one parameter; 1 when it does not drift."""
+        D = np.asarray(D, float)
+        d = p.DRIFT_PARAMETERS.get(name)
+        if not (Calculation_functions_class.drift_active(p) and d and d["on"]):
+            return np.ones_like(D)
+        return 1.0 + d["eol"] * D ** d["m"]
+
+    @staticmethod
+    def rise_drift(D, p):
+        """Factor on the hot-spot rise at damage D: ESR(D)/ESR0 x R_th(D)/R_th0."""
+        CF = Calculation_functions_class
+        return CF.drift_factor("ESR", D, p) * CF.drift_factor("R_TH", D, p)
+
+    @staticmethod
+    def drift_grid(p):
+        """Midpoints D_k and width dD of the DRIFT_STEPS damage steps."""
+        n = max(1, int(p.DRIFT_STEPS))
+        return (np.arange(n) + 0.5) / n, 1.0 / n
+
+    @staticmethod
+    def drift_lifetime(res, m, p):
+        """
+        Life of the nominal can with drift over the mission profile, and its path over the life.
+        res: assess_points of the new can (T_HS, T_amb, V per can, count of every operating point).
+        Returns (summary dict, DataFrame of the path at the step ends, starting from the new can):
+            D [-], time [years], change of every parameter [%], largest hot spot over the profile [°C],
+            life in that state [years].
+        The hot-spot limit T_HS_MAX is checked over the life: the time at which the hottest operating
+        point reaches it (inf if never before the end of life).
+        """
+        CF = Calculation_functions_class
+        on = res["count"].to_numpy(float) > 0
+        T_amb = res["T_amb [°C]"].to_numpy(float)[on]
+        rise = res["T_HS [°C]"].to_numpy(float)[on] - T_amb
+        V = res["V per can [V]"].to_numpy(float)[on] / p.V_REF
+        cnt = res["count"].to_numpy(float)[on]
+
+        def life_years(D):
+            T = T_amb + rise * CF.rise_drift(D, p)
+            L, _ = CF.can_life(T, V, m, p)
+            return CF.miners_rule_lifetime(L, cnt, p)["life [years]"]
+
+        D_mid, dD = CF.drift_grid(p)
+        L_mid = np.array([life_years(D) for D in D_mid])
+        t_end = np.cumsum(dD * L_mid)
+        D_path = np.r_[0.0, (np.arange(D_mid.size) + 1) * dD]
+        t_path = np.r_[0.0, t_end]
+        path = pd.DataFrame({"D [-]": D_path, "time [years]": t_path})
+        for name in p.DRIFT_PARAMETERS:
+            path[f"{name} change [%]"] = 100 * (CF.drift_factor(name, D_path, p) - 1.0)
+        path["T_HS max [°C]"] = [float(np.max(T_amb + rise * CF.rise_drift(D, p))) for D in D_path]
+        path["Life in this state [years]"] = [life_years(D) for D in D_path]
+
+        # Hot-spot limit over the life, on a fine damage grid
+        D_fine = np.linspace(0.0, 1.0, 2001)
+        T_max = np.array([np.max(T_amb + rise * CF.rise_drift(D, p)) for D in D_fine])
+        over = np.flatnonzero(T_max > p.T_HS_MAX)
+        t_limit = float(np.interp(D_fine[over[0]], D_path, t_path)) if over.size else np.inf
+        life0 = life_years(0.0)
+        out = {"Life of one can, no drift [years]": life0,
+               "Life of one can, with drift [years]": float(t_path[-1]),
+               "Life change by drift [%]": 100 * (t_path[-1] / life0 - 1.0) if np.isfinite(life0) else np.nan,
+               "T_HS max at end of life [°C]": float(path["T_HS max [°C]"].iloc[-1]),
+               "Hot-spot limit reached after [years]": t_limit}
+        for name, d in p.DRIFT_PARAMETERS.items():
+            out[f"{name} change at end of life [%]"] = float(path[f"{name} change [%]"].iloc[-1])
+        return out, path
+
+    # =====================================================================
+    # 9. Manufacturer lifetime models, for other capacitors                  [Hos24]
     # =====================================================================
     # Not used for the B25694M, whose lifetime curves are given (section 4). Kept for
     # capacitors whose datasheets give one of these laws instead. T in °C or K (differences

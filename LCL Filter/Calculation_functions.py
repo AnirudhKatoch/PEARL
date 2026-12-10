@@ -24,6 +24,8 @@ Chain for one operating point (P and Q at the grid-side terminals of L2, ambient
   4. Mission profile      Miner's rule over the samples                                  [Min45]
   5. Reliability          Monte Carlo with static parameters over the whole profile,
                           Weibull fit, component groups and the whole filter             [Nov], [Mad]
+  6. Drift (optional)     capacitor parameters follow the damage of the can; the filter is solved at
+                          a few capacitor states, the cans and the inductors age along that path
 
 Phasor convention: x(t) = sum_h Re{X_h exp(j h w1 t)}, X_h = peak phasor of order h.
 Angle reference: grid phase-A voltage at the filter terminals.
@@ -31,6 +33,7 @@ Temperatures in °C, lifetimes in hours unless the name says years.
 The source keys ([Han19], [C96], ...) are listed in Input_parameters.py.
 """
 
+import copy
 import os
 from datetime import datetime
 
@@ -1309,3 +1312,160 @@ class Calculation_functions_class:
             R_f = R_f * R
         df["Filter"] = R_f
         return df
+
+    # =====================================================================
+    # 11. Parameter drift of the capacitors                                    [Min45]
+    # =====================================================================
+    # Every drifting capacitor parameter follows the damage D of the can (0 new, 1 end of life):
+    #     p(D) = p0 (1 + eol D^m)                                      (Input_parameters section 8b)
+    # C is part of the filter, so the filter is solved electrically and thermally at DRIFT_LEVELS capacitor
+    # states (drift_state); hot spots and voltages are linear in D between them (interp_levels).
+    # Within a damage step of the cans the state is held: the step lasts dD times the life of the can in
+    # that state, and the life of the can is the sum over the steps (midpoint rule),
+    #     L_C = sum_k dD L_C(D_k)
+    # The inductors age along the same path in time: in step k they collect dt_k / L_n(D_k) of damage, and
+    # their life is the time at which that sum reaches 1 (after the last step the end state is held).
+    # Without drift every life is the life of Miner's rule.
+
+    @staticmethod
+    def drift_active(p):
+        """True when the drift is switched on and at least one parameter drifts."""
+        return bool(getattr(p, "DRIFT", False)) and any(d["on"] for d in p.DRIFT_PARAMETERS.values())
+
+    @staticmethod
+    def drift_factor(name, D, p):
+        """Relative value p(D) / p0 = 1 + eol D^m of one parameter; 1 when it does not drift."""
+        D = np.asarray(D, float)
+        d = p.DRIFT_PARAMETERS.get(name)
+        if not (Calculation_functions_class.drift_active(p) and d and d["on"]):
+            return np.ones_like(D)
+        return 1.0 + d["eol"] * D ** d["m"]
+
+    @staticmethod
+    def drift_grid(p):
+        """Midpoints D_k and width dD of the DRIFT_STEPS damage steps."""
+        n = max(1, int(p.DRIFT_STEPS))
+        return (np.arange(n) + 0.5) / n, 1.0 / n
+
+    @staticmethod
+    def drift_levels(p):
+        """Capacitor damage states that are solved, D = 0 ... 1."""
+        return np.linspace(0.0, 1.0, max(2, int(p.DRIFT_LEVELS)))
+
+    @staticmethod
+    def drift_state(p, m, D):
+        """
+        Inputs and capacitor constants of the filter with its cans at damage D: a copy of p with
+        CAPACITOR_RATING x C(D)/C0 and RS_20 x R_s(D)/R_s0, and of m with Rth x R_th(D)/R_th0.
+        """
+        CF = Calculation_functions_class
+        q = copy.copy(p)
+        q.CAPACITOR_RATING = p.CAPACITOR_RATING * float(CF.drift_factor("C", D, p))
+        q.RS_20 = p.RS_20 * float(CF.drift_factor("R_S", D, p))
+        mm = dict(m)
+        mm["Rth"] = m["Rth"] * float(CF.drift_factor("R_TH", D, p))
+        return q, mm
+
+    @staticmethod
+    def interp_levels(levels, A, D):
+        """Values at damage D, linear between the solved levels. A: (n_levels, n_points)."""
+        A = np.asarray(A, float)
+        j = int(np.clip(np.searchsorted(levels, D, side="right") - 1, 0, len(levels) - 2))
+        w = (D - levels[j]) / (levels[j + 1] - levels[j])
+        return A[j] * (1.0 - w) + A[j + 1] * w
+
+    @staticmethod
+    def first_crossing(t, D_cum, L_step, L_end):
+        """
+        Time at which a damage sum reaches 1. t (K+1,) step ends [years]; D_cum (K+1, R) damage at them;
+        L_step (K, R) life in each step [years]; L_end (R,) life in the end state, held after the last step.
+        """
+        hit = D_cum[1:] >= 1.0
+        k = np.argmax(hit, axis=0)
+        r = np.arange(D_cum.shape[1])
+        with np.errstate(invalid="ignore"):
+            t_hit = t[k] + (1.0 - D_cum[k, r]) * L_step[k, r]
+            t_end = t[-1] + (1.0 - D_cum[-1]) * L_end
+        return np.where(hit.any(axis=0), t_hit, t_end)
+
+    @staticmethod
+    def drift_lifetime(levels, T, V_C, cnt, T_amb, kc, m, p):
+        """
+        Lives of the filter components with capacitor drift.
+        levels   solved capacitor damage states (drift_levels)
+        T        {"L1", "C", "L2": hot spots, array (n_levels, n_points)} at the levels
+        V_C      capacitor voltage / V_RMS_R, (n_levels, n_points); 0 where the inverter is off
+        cnt      samples per operating point; T_amb per operating point
+        Returns dict:
+          summary  {component: life without and with drift, change, time the hot-spot limit is reached}
+          path     DataFrame over the life of the cans: D, time, parameter changes, largest hot spots,
+                   damage of L1 and L2
+          lives    {component: Monte Carlo lives with drift [years]} (MONTE_CARLO only); the inductors follow
+                   the time path of the nominal cans
+        """
+        CF = Calculation_functions_class
+        D_mid, dD = CF.drift_grid(p)
+        on = np.asarray(V_C[0], float) > 0
+        cnt = np.asarray(cnt, float)
+        T_amb = np.asarray(T_amb, float)
+        lim = {"L1": p.INS_CLASS, "L2": p.INS_CLASS, "C": p.T_HS_MAX}
+
+        def Tx(n, D):
+            return CF.interp_levels(levels, T[n], D)
+
+        def Vx(D):
+            return CF.interp_levels(levels, V_C, D)
+
+        def life_years(n, D):
+            if n == "C":
+                with np.errstate(divide="ignore", over="ignore"):
+                    L = CF.capacitor_life(Tx(n, D), Vx(D), m["Ea"], m["n"], m["L0"], p)
+                L = np.where(on, L, np.inf)
+            else:
+                L = CF.inductor_life_hours(Tx(n, D), kc)
+            return CF.miners_rule_lifetime(L, cnt, p)["life [years]"]
+
+        # Nominal can: time path of its damage
+        dt = dD * np.array([life_years("C", D) for D in D_mid])
+        t = np.r_[0.0, np.cumsum(dt)]
+        D_path = np.r_[0.0, (np.arange(D_mid.size) + 1) * dD]
+        path = pd.DataFrame({"D of the cans [-]": D_path, "time [years]": t})
+        for name in p.DRIFT_PARAMETERS:
+            path[f"{name} change [%]"] = 100 * (CF.drift_factor(name, D_path, p) - 1.0)
+        for n in ("C", "L1", "L2"):
+            path[f"{n} T_hs max [°C]"] = [float(np.max(Tx(n, D)[on])) if on.any() else np.nan for D in D_path]
+
+        summary = {"C": {"Life, no drift [years]": life_years("C", 0.0), "Life, with drift [years]": float(t[-1])}}
+        for n in ("L1", "L2"):
+            Ln = np.array([life_years(n, D) for D in D_mid])
+            with np.errstate(divide="ignore"):
+                D_n = np.r_[0.0, np.cumsum(dt / Ln)]
+            path[f"{n} damage [-]"] = D_n
+            life = CF.first_crossing(t, D_n[:, None], Ln[:, None], np.array([life_years(n, 1.0)]))[0]
+            summary[n] = {"Life, no drift [years]": life_years(n, 0.0), "Life, with drift [years]": float(life)}
+        for n in ("L1", "C", "L2"):
+            s = summary[n]
+            s["Life change by drift [%]"] = (100 * (s["Life, with drift [years]"] / s["Life, no drift [years]"] - 1.0)
+                                             if np.isfinite(s["Life, no drift [years]"]) else np.nan)
+            Tmax = path[f"{n} T_hs max [°C]"].to_numpy(float)
+            over = np.flatnonzero(Tmax > lim[n])
+            if over.size == 0:
+                t_lim = np.inf
+            elif over[0] == 0:
+                t_lim = 0.0
+            else:
+                k = over[0]
+                t_lim = float(np.interp(lim[n], [Tmax[k - 1], Tmax[k]], [t[k - 1], t[k]]))
+            s["Hot-spot limit reached after [years]"] = t_lim
+        for name, d in p.DRIFT_PARAMETERS.items():
+            summary["C"][f"{name} change at end of life [%]"] = float(path[f"{name} change [%]"].iloc[-1])
+
+        lives = {}
+        if p.MONTE_CARLO:
+            lives["C"] = sum(dD * CF.mc_lives_capacitor(Tx("C", D), T_amb, Vx(D), cnt, m, p) for D in D_mid)
+            for n in ("L1", "L2"):
+                Lk = np.array([CF.mc_lives_inductor(n, Tx(n, D), T_amb, cnt, kc, p) for D in D_mid])
+                D_cum = np.vstack([np.zeros(Lk.shape[1]), np.cumsum(dt[:, None] / Lk, axis=0)])
+                L_end = CF.mc_lives_inductor(n, Tx(n, 1.0), T_amb, cnt, kc, p)
+                lives[n] = CF.first_crossing(t, D_cum, Lk, L_end)
+        return {"summary": summary, "path": path, "lives": lives}
