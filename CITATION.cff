@@ -3,8 +3,8 @@ message: "If you use PEARL, please cite the paper(s) of the module(s) you used (
 title: "PEARL: Power Electronics Age and Reliability"
 type: software
 version: "1.0.0"
-date-released: "2026-12-09"
-license: Apache-2.0
+date-released: "2026-12-10"
+license: GPL-3.0-or-later
 repository-code: "https://github.com/AnirudhKatoch/PEARL"
 authors:
   - family-names: Katoch

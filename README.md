@@ -14,7 +14,6 @@ reliability evaluation.
 
 ## 👤 Author
 
-
 **Anirudh Katoch**<br>
 PhD Candidate<br>
 ESR - Energy Systems Resilience, Reliability and Risk<br>
@@ -35,8 +34,8 @@ lifetime models through its own input file. All source code is in `src/`.
 ```
 PEARL/
 ├── README.md
-├── LICENSE.txt                    Apache License 2.0
-├── NOTICE.txt                     copyright and citation notice
+├── LICENSE.txt                    GNU General Public License v3.0
+├── NOTICE.txt                     copyright, citation and commercial licensing notice
 ├── CITATION.cff
 ├── requirements.txt
 └── src/
@@ -177,15 +176,19 @@ component or lifetime model can be set in the input files.
 
 ## ⚖️ License
 
-PEARL is released under the Apache License 2.0 (see [`LICENSE.txt`](LICENSE.txt) and
-[`NOTICE.txt`](NOTICE.txt)). You are free to use, modify and share it, provided the license and the notice
-are kept with every copy.
+PEARL is released under the GNU General Public License v3.0 (see [`LICENSE.txt`](LICENSE.txt) and
+[`NOTICE.txt`](NOTICE.txt)). You are free to use, study, modify and share it. If you distribute PEARL or
+software built on it, you must do so under the same license, with its source code, and keep the license and
+the notice with every copy.
+
+**Commercial licensing.** To use PEARL in a product that is not released under the GPL, a separate
+commercial license is required. Contact [anirudh.katoch@tum.de](mailto:anirudh.katoch@tum.de).
 
 ---
 
 ## 📚 How to Cite
 
-If PEARL contributes to published work, please cite the software and the paper(s) of the module(s) you used.
+If PEARL contributes to published work, please cite the paper(s) of the module(s) you used.
 The same references are in [`CITATION.cff`](CITATION.cff); GitHub shows them under "Cite this repository".
 
 **PEARL (framework)**<br>
